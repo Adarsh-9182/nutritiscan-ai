@@ -32,6 +32,14 @@ export default function ResearchBrief({ artifact, question }: { artifact: AgentA
       </div>)}
     </div>
     <p className="text-xs leading-5 text-[var(--text-dim)]">These counts describe retrieved sources, not evidence strength or completeness. Registered studies do not establish efficacy. Available abstracts and metadata are used; this is not a full-text or systematic review.</p>
+    {artifact.history && <section aria-label="Synthetic health record" className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-4 text-xs leading-6">
+      <p className="font-semibold">Synthetic health record · {artifact.history.caseId} · {artifact.history.access === "read" ? "read" : "not available"}</p>
+      {artifact.history.access === "denied" ? <p className="text-[var(--text-muted)]">No facts were read for this access key.</p> : <>
+        <ul className="mt-2 space-y-2">{artifact.history.facts.map((fact) => <li key={fact.id}><span className="font-medium">{fact.label}: {fact.value}</span> · {fact.status}. {fact.provenance}{fact.conflictsWith.length ? ` Disagrees with ${fact.conflictsWith.join(", ")}.` : ""}</li>)}</ul>
+        {artifact.history.conflicts.map((conflict) => <p key={conflict} className="mt-2 text-[var(--text-muted)]">{conflict}</p>)}
+        {!!artifact.history.missing.length && <p className="mt-2 text-[var(--text-dim)]">Not in this fixture: {artifact.history.missing.join(", ")}.</p>}
+      </>}
+    </section>}
     {abstracts.length > 0 && <p className="text-xs text-[var(--text-muted)]">{abstracts.filter((source) => source.metadata?.hasAbstract).length} of {abstracts.length} papers have an abstract. Papers without abstracts provide metadata only.</p>}
     {incomplete.length > 0 && <div role="status" className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-4 text-xs leading-6">
       <p className="font-semibold">Partial source coverage</p>
@@ -45,6 +53,7 @@ export default function ResearchBrief({ artifact, question }: { artifact: AgentA
       </li>)}</ol>
       <p className="mt-3 leading-5 text-[var(--text-dim)]">An empty response can mean no matches or a service limitation. Retry counts may overlap; sources are deduplicated below.</p>
     </details>}
+    {artifact.review && <details className="rounded-xl border border-[var(--border)] p-4 text-xs"><summary className="cursor-pointer font-medium">Claim support review · {artifact.review.status === "checked" ? `${artifact.review.items.filter((item) => item.verdict === "supported").length} supported, ${artifact.review.items.filter((item) => item.verdict !== "supported").length} withheld` : "Unavailable"}</summary><p className="mt-3 leading-5 text-[var(--text-dim)]">A separate model review checks source support. Quoted excerpts are matched to retrieved text. This does not establish clinical correctness.</p><ol className="mt-3 space-y-3">{artifact.review.items.map((item) => <li key={item.index} className="rounded-lg bg-[var(--bg)] p-3"><p className="font-medium">Draft claim {item.index + 1} · {item.verdict}</p><p className="mt-1 leading-5 text-[var(--text-muted)]">{item.reason}</p>{item.evidence.map((evidence, index) => <blockquote key={index} className="mt-2 border-l border-[var(--emerald)] pl-3 leading-5 text-[var(--text-muted)]">“{evidence.quote}” <span className="block text-[10px]">{evidence.sourceId}</span></blockquote>)}</li>)}</ol></details>}
     {artifact.summary ? <section aria-label="Source-linked answer">
       <h3 className="mb-3 text-sm font-semibold">What the sources say</h3>
       <ul className="space-y-4">{artifact.summary.points.map((point, index) => <li key={index} className="text-sm leading-6 text-[var(--text-muted)]">

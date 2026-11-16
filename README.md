@@ -4,6 +4,8 @@ NutritiScan is a chat-first, agentic AI health agent for a person managing their
 
 The product is educational early access for adults 18+. It is not a diagnosis, prescription, emergency service or replacement for a clinician. Agent availability depends on the configured model and reference coverage is limited.
 
+Build order and acceptance criteria: [agent end-to-end delivery roadmap](docs/AGENT_DELIVERY_ROADMAP.md).
+
 The active web app is still an educational chat prototype; the agentic workflows, server-backed health history, and user-approved action loop in the system design are target capabilities, not shipped features. A supervised hospital discharge workflow is a possible later extension; its problem research is retained in [the hospital workflow research note](docs/ACTIVE_PRODUCT_STRATEGY.md).
 
 ## Start locally
@@ -22,6 +24,7 @@ To enable hosted agent responses, configure `GOOGLE_GENERATIVE_AI_API_KEY` or an
 - `/` — marketing page
 - `/chat` — supervisor and specialist-agent conversation
 - `/agents` — create reusable research agents, select source plugins, run a bounded research task, review a source-linked brief and approve a verified Markdown download
+- `/research` — a full-screen research conversation in the health chat's visual style: public evidence search, source inspection, testable hypothesis drafts, proposed study plans, device-local history, stop/retry and source-inclusive exports
 - `/discharge-demo` — two synthetic pending-result cases, including a missed-deadline escalation; fictional event history is saved per case in this browser, with no real records or messages
 - `/privacy` and `/terms` — current product notices
 
@@ -35,6 +38,34 @@ npx tsc --noEmit
 ```
 
 Do not commit API keys or real health information.
+
+## Research chat
+
+Open `/research` for the chat-first human-biology research workspace. It reuses
+the public-source plugin gateway while keeping research conversations separate
+from health memory. Follow-ups carry a bounded selection of the current research
+conversation, and the public search query is separately visible and editable.
+
+Configure `GOOGLE_GENERATIVE_AI_API_KEY` on the server to enable model reasoning.
+Research uses direct Gemini only: `gemini-3.8-flash`, then `gemini-3.6-flash`, then
+`gemini-3.5-flash-lite`. These models have advertised free-tier access; eligibility,
+availability and quota depend on your Google project. A paid Google project can
+still be billed. Research never falls back to the paid AI Gateway. Free-tier
+content may be used for product improvement; use public research data.
+
+Each finding must cite retrieved sources and exact excerpts. A separate model
+pass checks source support; unsupported findings are withheld. These checks do
+not establish scientific truth, clinical efficacy or hypothesis novelty. Missing
+credentials, failed checks and exhausted quotas produce a labelled source
+collection rather than an invented AI answer. Local tests use synthetic sources;
+a live provider call is not verified by those tests.
+
+This release supports literature-based research, hypothesis drafting and study
+planning. It does not execute code, analyze uploaded datasets, conduct lab
+experiments, validate disease cures or establish human age reversal. Research
+history is device-local (eight conversations, twelve turns each, 1 MB total), not
+account-synced or a background execution service. Interrupted runs can be retried
+as fresh searches. See [research chat implementation](docs/RESEARCH_CHAT.md).
 
 ## Agent Studio
 

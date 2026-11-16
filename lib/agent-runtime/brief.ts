@@ -1,6 +1,6 @@
 import { generateText, Output } from "ai";
 import { hasAnyModel, MODEL_TIERS, resolveModel } from "@/lib/agents/provider";
-import { SummarySchema, type Summary, type AgentSource, type SearchAudit, type RunRequest } from "./contracts";
+import { SummarySchema, type Summary, type AgentSource, type SearchAudit, type ClaimReview, type HistoryRead, type RunRequest } from "./contracts";
 export type { Summary } from "./contracts";
 
 export function validateSummary(input: unknown, sources: AgentSource[]): Summary | null {
@@ -53,7 +53,7 @@ export async function summarize(request: RunRequest, sources: AgentSource[], sig
 
 export const escapeMarkdown = (text: string) => text.replace(/([\\`*_{}\[\]()<>#|])/g, "\\$1");
 
-export function renderBrief(request: RunRequest, sources: AgentSource[], summary: Summary | null, at: string, searches: SearchAudit[] = []): string {
+export function renderBrief(request: RunRequest, sources: AgentSource[], summary: Summary | null, at: string, searches: SearchAudit[] = [], review?: ClaimReview, history?: HistoryRead): string {
   const lines = [
     `# ${escapeMarkdown(request.agent.name)} — research brief`,
     "", `Question: ${escapeMarkdown(request.task)}`, "", `Prepared: ${at}`,
@@ -69,6 +69,23 @@ export function renderBrief(request: RunRequest, sources: AgentSource[], summary
     for (const point of summary.points) lines.push(`- ${escapeMarkdown(point.text)} (${point.sourceIds.map((id) => `[${id}](${sources.find((source) => source.id === id)!.url})`).join(", ")})`);
     if (summary.gaps.length) lines.push("", "## Gaps to check", "", ...summary.gaps.map((gap) => `- ${escapeMarkdown(gap)}`));
   }
+  if (review) {
+    lines.push("", "## Claim support review", "", review.status === "checked" ? "A separate model review checked draft claims against retrieved text. Quoted excerpts were matched to source text. This is not independent clinical validation." : "Claim review was unavailable. No unreviewed model answer is included.");
+    for (const item of review.items) {
+      lines.push(`- Draft claim ${item.index + 1}: ${item.verdict}. ${escapeMarkdown(item.reason)}`);
+      for (const evidence of item.evidence) lines.push(`  - ${evidence.sourceId}: ${escapeMarkdown(evidence.quote)}`);
+    }
+  }
+  if (history) {
+    lines.push("", "## Synthetic health record", "");
+    if (history.access === "denied") lines.push("Access was denied. No facts from the selected record are included. This does not describe what that record contains.");
+    else {
+      lines.push("Fictional fixture only. Recorded values and patient statements are kept separate. Disagreements are listed instead of choosing one.");
+      for (const fact of history.facts) lines.push(`- ${escapeMarkdown(fact.label)}: ${escapeMarkdown(fact.value)} (${fact.status}, ${escapeMarkdown(fact.recordedAt)}). ${escapeMarkdown(fact.provenance)}.${fact.conflictsWith.length ? ` Disagrees with ${fact.conflictsWith.join(", ")}.` : ""}`);
+      if (history.conflicts.length) lines.push("", "Disagreements:", ...history.conflicts.map((conflict) => `- ${escapeMarkdown(conflict)}`));
+      if (history.missing.length) lines.push("", "Not in this fixture:", ...history.missing.map((item) => `- ${escapeMarkdown(item)}`));
+    }
+  }
   if (searches.length) {
     lines.push("", "## Search audit", "");
     for (const search of searches) lines.push(`- ${search.plugin}${search.retry ? " (retry)" : ""}: ${search.status} · ${search.returned} records returned · Query: ${escapeMarkdown(search.query)}`);
@@ -81,6 +98,6 @@ export function renderBrief(request: RunRequest, sources: AgentSource[], summary
     // Bound excerpts and preserve what was actually retrieved, without inventing conclusions.
     lines.push(...source.detail.slice(0, 1800).split("\n").map((line) => `> ${escapeMarkdown(line)}`), "");
   }
-  lines.push("## Permissions", "", `Enabled plugins: ${request.agent.plugins.join(", ")}. Public searches used the explicit search terms when supplied, otherwise the task question. No saved health profile or chat history was read.`, "");
+  lines.push("## Permissions", "", `Enabled plugins: ${request.agent.plugins.join(", ")}. Public searches used the explicit search terms when supplied, otherwise the task question. Record facts are not sent as the public search query. No saved health profile or chat history was read.`, "");
   return lines.join("\n");
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { RESEARCH_AGENT } from "@/lib/agent-runtime/contracts";
 import AgentStudio from "./agent-studio";
 
 const runId = "8d7983ed-d3d5-4c4c-8c94-14a1b65e97e1";
@@ -59,6 +60,35 @@ describe("Agent Studio", () => {
     fireEvent.change(screen.getByLabelText("Agent task"), { target: { value: "unsent draft" } });
     expect(screen.getByText("protein in vegetarian diets")).toBeInTheDocument();
     expect(screen.getByLabelText("Source coverage")).toHaveTextContent("Reference notes");
+  });
+
+  it("creates an opted-in server job and reopens its result after refresh", async () => {
+    const at = new Date().toISOString();
+    const artifact = JSON.parse((await completedRun().text()).trim().split("\n").at(-1)!).artifact;
+    let job = { id: runId, state: "queued", createdAt: at, expiresAt: new Date(Date.now() + 86400000).toISOString(), resumable: true,
+      snapshot: { request: { agent: RESEARCH_AGENT, task: "vegetarian nutrition" }, plan: [], steps: [], artifact: undefined as unknown } };
+    vi.mocked(fetch).mockImplementation(async (_url, init) => {
+      if (!init?.method) return Response.json({ jobs: job.state === "queued" ? [] : [job] });
+      const body = JSON.parse(String(init.body));
+      if (body.action === "create") job = { ...job, snapshot: { ...job.snapshot, request: body.request } };
+      if (body.action === "resume") job = { ...job, state: "approval", resumable: false, snapshot: { ...job.snapshot, artifact } };
+      if (body.action === "reject") job = { ...job, state: "rejected" };
+      return Response.json({ job });
+    });
+    const view = render(<AgentStudio />);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Save server checkpoints for this run/ }));
+    fireEvent.change(screen.getByLabelText("Agent task"), { target: { value: "vegetarian nutrition" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run agent" }));
+    await screen.findByRole("button", { name: "Approve & download" });
+    expect(screen.getByRole("button", { name: "Open job" })).toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).action === "create")).toBe(true);
+    view.unmount();
+    render(<AgentStudio />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open job" }));
+    expect(screen.getByLabelText("Agent task")).toHaveValue("vegetarian nutrition");
+    fireEvent.click(screen.getByRole("button", { name: "Reject export" }));
+    await waitFor(() => expect(screen.getByText("Export rejected")).toBeInTheDocument());
+    expect(job.state).toBe("rejected");
   });
 
   it("stops an in-flight run and allows a new task", async () => {

@@ -1,3 +1,4 @@
+import { matchesOrigin } from "@/lib/agent-runtime/origin";
 import { checkRate, clientKey, readJsonCapped, tooManyRequests } from "@/lib/http/guard";
 import { RunRequestSchema } from "@/lib/agent-runtime/contracts";
 import { runAgent } from "@/lib/agent-runtime/run";
@@ -5,18 +6,6 @@ import { runAgent } from "@/lib/agent-runtime/run";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-function matchesOrigin(request: Request): boolean {
-  try {
-    const origin = new URL(request.headers.get("origin") ?? "");
-    const url = new URL(request.url);
-    // Next's internal URL can use its bind hostname. The browser's Host
-    // and the platform-set forwarded protocol identify the public origin.
-    const host = request.headers.get("host") ?? url.host;
-    const protocol = request.headers.get("x-forwarded-proto")?.split(",")[0].trim() ?? url.protocol.slice(0, -1);
-    return ["http", "https"].includes(protocol) && origin.host === host &&
-      origin.protocol === `${protocol}:` && origin.pathname === "/" && !origin.search && !origin.hash;
-  } catch { return false; }
-}
 
 export async function POST(request: Request): Promise<Response> {
   if (!matchesOrigin(request) || request.headers.get("sec-fetch-site") === "cross-site") {

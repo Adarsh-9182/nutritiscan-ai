@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Chat from "@/components/chat";
+import TaskChat from "@/components/task-chat";
 import ThreadSidebar from "@/components/thread-sidebar";
 import AuthNav from "@/components/auth-nav";
 import { clearPendingConversationImport, newThread, readPendingConversationImport, readThreads, replaceThreads, savePendingConversationImport, setAccountSyncEnabled, useProfile } from "@/lib/memory/store";
@@ -23,6 +24,8 @@ type SyncStatus = "anonymous" | "off" | "on" | "error";
 export default function ChatWorkspace() {
   const [profile] = useProfile();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mode, setMode] = useState<"chat" | "tasks">("chat");
+  const [tasksOpened, setTasksOpened] = useState(false);
   const [syncReady, setSyncReady] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>("anonymous");
   const [pendingImport, setPendingImport] = useState<Thread[]>([]);
@@ -197,7 +200,7 @@ export default function ChatWorkspace() {
           the conversation takes the whole width.
         */}
         <AnimatePresence initial={false}>
-          {railShown && (
+          {railShown && mode === "chat" && (
             <motion.aside
               key="rail"
               initial={reduceMotion ? { opacity: 0 } : { width: 0, opacity: 0, x: -24 }}
@@ -215,7 +218,7 @@ export default function ChatWorkspace() {
 
         {/* Drawer below lg. */}
         <AnimatePresence>
-          {drawerOpen && (
+          {drawerOpen && mode === "chat" && (
             <>
               <motion.button
                 type="button"
@@ -245,8 +248,13 @@ export default function ChatWorkspace() {
           does this centres its transcript.
         */}
         <main className="min-w-0 flex-1">
-          <div className="mx-auto h-full w-full max-w-3xl">
-            <Chat profile={profile} />
+          <div className="mx-auto flex h-full w-full max-w-3xl flex-col">
+            <div className="flex shrink-0 gap-2 border-b border-[var(--border)] px-4 py-2" aria-label="Workspace mode">
+              <button type="button" aria-pressed={mode === "chat"} onClick={() => setMode("chat")} className={`rounded-lg px-3 py-2 text-xs ${mode === "chat" ? "bg-[var(--surface)] text-[var(--emerald)]" : "text-[var(--text-dim)]"}`}>Health chat</button>
+              <button type="button" aria-pressed={mode === "tasks"} onClick={() => { setTasksOpened(true); setMode("tasks"); setDrawerOpen(false); }} className={`rounded-lg px-3 py-2 text-xs ${mode === "tasks" ? "bg-[var(--surface)] text-[var(--emerald)]" : "text-[var(--text-dim)]"}`}>Agent tasks</button>
+            </div>
+            <div hidden={mode !== "chat"} className="min-h-0 flex-1"><Chat profile={profile} /></div>
+            {tasksOpened && <div hidden={mode !== "tasks"} className="min-h-0 flex-1"><TaskChat /></div>}
           </div>
         </main>
       </div>

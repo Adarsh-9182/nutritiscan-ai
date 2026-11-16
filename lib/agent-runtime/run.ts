@@ -3,18 +3,24 @@ import { assessTurn } from "@/lib/safety/triage";
 import { validateAnswer } from "@/lib/safety/validate";
 import { emergencyResponse, mentalHealthResponse, urgentPreamble } from "@/lib/safety/templates";
 import { blankProfile } from "@/lib/memory/profile";
-import { PLUGINS, RunRequestSchema, SourceSchema, type AgentSource, type SearchAudit, type RunEvent, type RunRequest } from "./contracts";
+import { PLUGINS, RunRequestSchema, SourceSchema, type AgentSource, type HistoryRead, type SearchAudit, type RunEvent, type RunRequest } from "./contracts";
 import { executeReadPlugin } from "./plugins";
 import { renderBrief, summarize, validateSummary } from "./brief";
+import { reviewSummary } from "./review";
 import { planResearch } from "./plan";
+import { readSyntheticHistory } from "./synthetic-history";
 
-export const RUN_LIMITS = { steps: 6, milliseconds: 45_000, sources: 13 } as const;
+export const RUN_LIMITS = { steps: 8, milliseconds: 45_000, sources: 13 } as const;
 type Emit = (event: RunEvent) => void;
 type Dependencies = {
   signal: AbortSignal;
   emit: Emit;
   read?: typeof executeReadPlugin;
   synthesize?: typeof summarize;
+  review?: typeof reviewSummary;
+  runId?: string;
+  checkpoint?: { sources: AgentSource[]; searches: SearchAudit[] };
+  saveCheckpoint?: (checkpoint: { sources: AgentSource[]; searches: SearchAudit[] }) => Promise<void>;
 };
 
 /** A budget expiry also stops waiting for a queued or misbehaving plugin. */
@@ -44,7 +50,7 @@ function validSource(source: AgentSource): boolean {
 
 /** The host owns the lifecycle and tool gate; model prose grants no powers. */
 export async function runAgent(input: RunRequest, dependencies: Dependencies): Promise<void> {
-  const runId = randomUUID();
+  const runId = dependencies.runId ?? randomUUID();
   const deadline = Date.now() + RUN_LIMITS.milliseconds;
   const signal = AbortSignal.any([dependencies.signal, AbortSignal.timeout(RUN_LIMITS.milliseconds)]);
   const activeStep: { current: { id: string; label: string } | null } = { current: null };
@@ -69,10 +75,23 @@ export async function runAgent(input: RunRequest, dependencies: Dependencies): P
       dependencies.emit({ type: "failed", runId, at: new Date().toISOString(), message: message.slice(0, 2000) });
       return;
     }
-    const sources: AgentSource[] = [];
-    const searches: SearchAudit[] = [];
+    let history: HistoryRead | undefined;
+    if (request.agent.plugins.includes("history") && request.history) {
+      step("history", "Synthetic health record");
+      history = readSyntheticHistory(request.history);
+      send({
+        type: "step", id: "history", label: "Synthetic health record",
+        status: history.access === "read" ? "done" : "failed",
+        detail: history.access === "read"
+          ? `${history.facts.length} facts read.${history.conflicts.length ? ` ${history.conflicts.length} disagreement kept.` : ""} ${history.missing.length ? `Missing: ${history.missing.join(", ")}.` : ""}`.trim()
+          : "This synthetic record is not available for that access key. No facts were read.",
+      });
+    }
+    const sources: AgentSource[] = [...(dependencies.checkpoint?.sources ?? [])];
+    const searches: SearchAudit[] = [...(dependencies.checkpoint?.searches ?? [])];
     const query = request.searchTerms ?? request.task;
-    const retryCandidates: typeof readers = [];
+    if (!sources.every(validSource) || searches.some((search) => !readers.includes(search.plugin) || search.query !== query)) throw new Error("Invalid checkpoint");
+    const retryCandidates: typeof readers = searches.filter((search) => !search.retry && search.status !== "done" && search.plugin !== "library" && !searches.some((attempt) => attempt.plugin === search.plugin && attempt.status === "done")).map((search) => search.plugin);
     const readOne = async (id: typeof readers[number], retry = false) => {
       const label = `${PLUGINS.find((plugin) => plugin.id === id)!.name}${retry ? " (retry)" : ""}`;
       const stepId = retry ? `${id}-retry` : id;
@@ -85,6 +104,7 @@ export async function runAgent(input: RunRequest, dependencies: Dependencies): P
         signal.throwIfAborted();
         searches.push({ plugin: id, query, status: "failed", returned: 0, retry });
         send({ type: "step", id: stepId, label, status: "failed", detail: "This source could not be read. Other permitted sources will still be used." });
+        await dependencies.saveCheckpoint?.({ sources, searches });
         if (!retry && id !== "library") retryCandidates.push(id);
         return;
       }
@@ -94,27 +114,39 @@ export async function runAgent(input: RunRequest, dependencies: Dependencies): P
       for (const source of result) if (!sources.some((existing) => existing.id === source.id)) sources.push(source);
       if (sources.length > RUN_LIMITS.sources) throw new Error("Source budget exhausted");
       send({ type: "step", id: stepId, label, status: result.length ? "done" : "empty", detail: result.length ? `${result.length} sources retrieved` : "No results returned. This source may be unavailable or need different search terms." });
+      await dependencies.saveCheckpoint?.({ sources, searches });
       if (!result.length && !retry && id !== "library") retryCandidates.push(id);
     };
-    for (const id of readers) await readOne(id);
+    for (const id of readers) if (!searches.some((search) => search.plugin === id && (search.status === "done" || !search.retry))) await readOne(id);
     // Exactly one read-only recovery attempt; reserve time for synthesis and validation.
-    if (retryCandidates.length && deadline - Date.now() > 19_000) await readOne(retryCandidates[0], true);
-    if (!sources.length) {
-      dependencies.emit({ type: "failed", runId, at: new Date().toISOString(), message: "No sources were returned. Try a more specific question or enable another source plugin. A source may also be temporarily unavailable." });
+    if (retryCandidates.length && !searches.some((search) => search.retry) && deadline - Date.now() > 19_000) await readOne(retryCandidates[0], true);
+    if (!sources.length && history?.access !== "read") {
+      dependencies.emit({ type: "failed", runId, at: new Date().toISOString(), message: history?.access === "denied"
+        ? "The synthetic record was not available, and no public sources were returned. No file was exported."
+        : "No sources were returned. Try a more specific question or enable another source plugin. A source may also be temporarily unavailable." });
       return;
     }
     step("draft", "Prepare brief");
     const candidate = await abortable((dependencies.synthesize ?? summarize)(request, sources, signal, {
       searches,
-      milliseconds: Math.max(1, deadline - Date.now() - 2_000),
+      milliseconds: Math.max(1, deadline - Date.now() - 11_000),
       onAttempt: (attempt) => send({ type: "step", id: "draft", label: "Prepare brief", status: "running", detail: attempt === 1 ? "Preparing a source-linked summary" : "Trying another configured model within the same time budget" }),
     }), signal);
     const cited = candidate ? validateSummary(candidate, sources) : null;
-    const summary = cited && !validateAnswer([...cited.points.map((point) => point.text), ...cited.gaps].join("\n"), state).blocked ? cited : null;
+    let summary = cited && !validateAnswer([...cited.points.map((point) => point.text), ...cited.gaps].join("\n"), state).blocked ? cited : null;
     send({ type: "step", id: "draft", label: "Prepare brief", status: "done", detail: summary ? "Model-assisted summary prepared from retrieved sources" : "Source collection prepared; no model-assisted summary is included" });
+    let review;
+    if (summary) {
+      step("review", "Check claim support");
+      const checked = await abortable((dependencies.review ?? reviewSummary)(summary, sources, signal), signal);
+      review = checked.review;
+      summary = checked.summary;
+      if (summary && validateAnswer([...summary.points.map((point) => point.text), ...summary.gaps, ...review.items.map((item) => item.reason)].join("\n"), state).blocked) { summary = null; review = { status: "unavailable" as const, items: [] }; }
+      send({ type: "step", id: "review", label: "Check claim support", status: "done", detail: summary ? "Retained only claims with model-reviewed support and matching source excerpts" : "Claim support could not be established; showing a source collection" });
+    }
     step("validate", "Validate artifact");
     const at = new Date().toISOString();
-    const content = renderBrief(request, sources, summary, at, searches);
+    const content = renderBrief(request, sources, summary, at, searches, review, history);
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > 400000 || content.length > 100000) throw new Error("Artifact budget exhausted");
     const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
@@ -123,7 +155,7 @@ export async function runAgent(input: RunRequest, dependencies: Dependencies): P
     dependencies.emit({ type: "approval", runId, at, artifact: {
       filename: `research-brief-${runId.slice(0, 8)}.md`, content, sha256, bytes, sources,
       mode: summary ? "model-assisted" : "source-collection",
-      summary: summary ?? undefined, searches,
+      summary: summary ?? undefined, searches, review, history,
       expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
     } });
   } catch {

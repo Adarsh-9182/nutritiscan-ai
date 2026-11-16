@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const PluginId = z.enum(["library", "pubmed", "trials", "artifact"]);
+export const PluginId = z.enum(["library", "pubmed", "trials", "history", "artifact"]);
 export type PluginId = z.infer<typeof PluginId>;
 
 export const AgentDefinitionSchema = z.object({
@@ -8,23 +8,58 @@ export const AgentDefinitionSchema = z.object({
   name: z.string().trim().min(2).max(60),
   instructions: z.string().trim().min(10).max(1200),
   depth: z.enum(["quick", "standard"]).optional(),
-  plugins: z.array(PluginId).min(2).max(4)
+  plugins: z.array(PluginId).min(2).max(5)
     .refine((ids) => new Set(ids).size === ids.length, "Choose each plugin once.")
     .refine((ids) => ids.includes("artifact") && ids.some((id) => id !== "artifact"), "Enable a source plugin and the brief export plugin."),
 }).strict();
 export type AgentDefinition = z.infer<typeof AgentDefinitionSchema>;
 
+export const SyntheticCaseId = z.enum(["case-a", "case-b"]);
+export type SyntheticCaseId = z.infer<typeof SyntheticCaseId>;
+
+export const HistorySelectionSchema = z.object({
+  caseId: SyntheticCaseId,
+  accessKey: z.string().trim().min(1).max(40),
+}).strict();
+export type HistorySelection = z.infer<typeof HistorySelectionSchema>;
+
+export const HistoryFactSchema = z.object({
+  id: z.string().regex(/^fact:[a-z0-9-]{1,40}$/),
+  label: z.string().max(80),
+  value: z.string().max(200),
+  status: z.enum(["recorded", "patient-reported"]),
+  recordedAt: z.string().max(40),
+  provenance: z.string().max(200),
+  conflictsWith: z.array(z.string().max(50)).max(3),
+}).strict();
+export type HistoryFact = z.infer<typeof HistoryFactSchema>;
+
+export const HistoryReadSchema = z.object({
+  caseId: SyntheticCaseId,
+  access: z.enum(["read", "denied"]),
+  facts: z.array(HistoryFactSchema).max(8),
+  missing: z.array(z.string().max(80)).max(6),
+  conflicts: z.array(z.string().max(160)).max(4),
+}).strict().refine((history) => history.access === "read"
+  ? history.facts.length > 0
+  : history.facts.length === 0 && history.missing.length === 0 && history.conflicts.length === 0,
+"A denied record includes no facts, and a granted read includes the fixture facts.");
+export type HistoryRead = z.infer<typeof HistoryReadSchema>;
+
 export const RunRequestSchema = z.object({
   agent: AgentDefinitionSchema,
   task: z.string().trim().min(3).max(300),
   searchTerms: z.string().trim().min(3).max(300).optional(),
-}).strict();
+  history: HistorySelectionSchema.optional(),
+}).strict().refine((request) => request.agent.plugins.includes("history") === Boolean(request.history),
+  "Select a synthetic record only when the history plugin is enabled.");
 export type RunRequest = z.infer<typeof RunRequestSchema>;
 
 export const PLUGINS: { id: PluginId; name: string; description: string; scope: string; approval: boolean; version: string }[] = [
   { id: "library", name: "Health library", description: "Read curated educational notes and their published sources.", scope: "Local reference notes", approval: false, version: "1.0.0" },
   { id: "pubmed", name: "PubMed", description: "Search public paper metadata and available abstracts.", scope: "Public search terms → NCBI", approval: false, version: "1.0.0" },
   { id: "trials", name: "ClinicalTrials.gov", description: "Find registered studies and their reported status.", scope: "Public search terms → study registry", approval: false, version: "1.0.0" },
+  { id: "history", name: "Synthetic health record", description: "Read one fixed fictional record. Facts stay out of public search.", scope: "Selected synthetic case only", approval: false, version: "1.0.0" },
   { id: "artifact", name: "Brief export", description: "Prepare a Markdown file for your review and download.", scope: "Download to this device", approval: true, version: "1.0.0" },
 ];
 
@@ -68,6 +103,17 @@ export const SearchAuditSchema = z.object({
 }).strict();
 export type SearchAudit = z.infer<typeof SearchAuditSchema>;
 
+export const ClaimReviewSchema = z.object({
+  status: z.enum(["checked", "unavailable"]),
+  items: z.array(z.object({
+    index: z.number().int().min(0).max(5),
+    verdict: z.enum(["supported", "partial", "unsupported"]),
+    reason: z.string().min(1).max(400),
+    evidence: z.array(z.object({ sourceId: z.string().max(80), quote: z.string().min(15).max(350) }).strict()).max(3),
+  }).strict()).max(6),
+}).strict();
+export type ClaimReview = z.infer<typeof ClaimReviewSchema>;
+
 export const ArtifactSchema = z.object({
   filename: z.string().regex(/^[a-z0-9_-]+\.md$/).max(100),
   content: z.string().max(100000),
@@ -78,6 +124,8 @@ export const ArtifactSchema = z.object({
   expiresAt: z.string().datetime(),
   summary: SummarySchema.optional(),
   searches: z.array(SearchAuditSchema).max(4).optional(),
+  review: ClaimReviewSchema.optional(),
+  history: HistoryReadSchema.optional(),
 }).strict().refine((artifact) => !artifact.summary || (
   artifact.mode === "model-assisted" && artifact.summary.points.every((point) =>
     point.sourceIds.every((id) => artifact.sources.some((source) => source.id === id)))
@@ -87,7 +135,7 @@ export type AgentArtifact = z.infer<typeof ArtifactSchema>;
 const eventBase = { runId: z.string().uuid(), at: z.string().datetime() };
 export const StepEventSchema = z.object({ ...eventBase, type: z.literal("step"), id: z.string().max(40), label: z.string().max(200), status: z.enum(["running", "done", "empty", "failed", "cancelled"]), detail: z.string().max(500) }).strict();
 export const RunEventSchema = z.discriminatedUnion("type", [
-  z.object({ ...eventBase, type: z.literal("started"), plan: z.array(z.string().max(200)).max(8) }).strict(),
+  z.object({ ...eventBase, type: z.literal("started"), plan: z.array(z.string().max(200)).max(9) }).strict(),
   StepEventSchema,
   z.object({ ...eventBase, type: z.literal("approval"), artifact: ArtifactSchema }).strict(),
   z.object({ ...eventBase, type: z.literal("failed"), message: z.string().max(2000) }).strict(),

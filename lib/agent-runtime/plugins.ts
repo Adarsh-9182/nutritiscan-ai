@@ -3,7 +3,7 @@ import { findPapers } from "@/lib/evidence/pubmed";
 import { searchTrials } from "@/lib/evidence/trials";
 import { RunRequestSchema, type AgentDefinition, type AgentSource, type PluginId } from "./contracts";
 
-type ReadPlugin = Exclude<PluginId, "artifact">;
+type ReadPlugin = Exclude<PluginId, "artifact" | "history">;
 type Plugin = (question: string, signal: AbortSignal, quick: boolean) => Promise<AgentSource[]>;
 
 // Executable code is registered by the application, never by a model or browser.
@@ -25,6 +25,7 @@ const registry: Record<ReadPlugin, Plugin> = {
 
 export async function executeReadPlugin(agent: AgentDefinition, id: string, question: string, signal: AbortSignal): Promise<AgentSource[]> {
   // Authorization is host-enforced even if a planner requests another tool.
+  if (id === "history") throw new Error("Synthetic history is read through its own access check, not the public search gateway.");
   if (!agent.plugins.includes(id as PluginId) || !Object.hasOwn(registry, id)) {
     throw new Error("This agent does not have permission to use that read plugin.");
   }

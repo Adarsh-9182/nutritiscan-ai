@@ -4,14 +4,16 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Check, FileDown, Play, Plus, Square, Sparkles } from "lucide-react";
 import { AgentDefinitionSchema, PLUGINS, RESEARCH_AGENT, RunRequestSchema, type AgentArtifact, type AgentDefinition, type PluginId, type RunEvent, type RunRequest } from "@/lib/agent-runtime/contracts";
+import { JobViewSchema, type JobView } from "@/lib/agent-runtime/jobs-contracts";
 import ResearchBrief from "./research-brief";
 import { consumeRun, verifiedArtifactBlob } from "@/lib/agent-runtime/client";
+import { SYNTHETIC_CASE_CHOICES } from "@/lib/agent-runtime/synthetic-history";
 import { removeAgentDefinition, saveAgentDefinition, useAgentDefinitions } from "@/lib/agent-runtime/store";
 import { useHydrated } from "@/lib/memory/store";
 import { removeSavedRun, saveRun, updateSavedRun, useSavedRuns, type DownloadReceipt, type SavedRun } from "@/lib/agent-runtime/history";
 
-type Status = "idle" | "running" | "approval" | "completed" | "rejected" | "cancelled" | "failed";
-const STATUS_LABEL: Record<Status, string> = { idle: "Ready to run", running: "Working", approval: "Needs your approval", completed: "Download started", rejected: "Export rejected", cancelled: "Stopped", failed: "Needs attention" };
+type Status = "approved" | "idle" | "running" | "approval" | "completed" | "rejected" | "cancelled" | "failed";
+const STATUS_LABEL: Record<Status, string> = { approved: "Export already approved", idle: "Ready to run", running: "Working", approval: "Needs your approval", completed: "Download started", rejected: "Export rejected", cancelled: "Stopped", failed: "Needs attention" };
 const EXAMPLES = ["sleep duration and type 2 diabetes", "vitamin B12 in vegetarian diets", "exercise and cardiovascular health"];
 type Step = Extract<RunEvent, { type: "step" }>;
 
@@ -27,6 +29,12 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
   const [agent, setAgent] = useState<AgentDefinition>(() => definitions[0] ?? RESEARCH_AGENT);
   const [task, setTask] = useState("");
   const [searchTerms, setSearchTerms] = useState("");
+  const [historyCase, setHistoryCase] = useState<(typeof SYNTHETIC_CASE_CHOICES)[number]["id"]>("case-a");
+  const [accessKey, setAccessKey] = useState("owner-a");
+  const [durable, setDurable] = useState(() => { try { return localStorage.getItem("ns-agent-jobs-opt-in") === "1"; } catch { return false; } });
+  const [jobs, setJobs] = useState<JobView[]>([]);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobLoading, setJobLoading] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<string[]>([]);
@@ -45,7 +53,7 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
 
   const selectAgent = (next: AgentDefinition) => {
     if (controllerRef.current || exportLock.current) return;
-    setAgent(next); setStatus("idle"); setArtifact(null); setReceipt(null);
+    setJobId(null); setAgent(next); setStatus("idle"); setArtifact(null); setReceipt(null);
     setPlan([]); setSteps([]); setError(""); setNotice("");
     setRunRequest(null); setRunId(""); setCreatedAt("");
   };
@@ -81,16 +89,86 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
     }
   };
 
+  const applyJob = (job: JobView, restore = false) => {
+    setJobId(job.id); setRunId(job.id); setCreatedAt(job.createdAt); setRunRequest(job.snapshot.request);
+    setPlan(job.snapshot.plan); setSteps(job.snapshot.steps.map((step) => job.state !== "running" && step.status === "running" ? { ...step, status: "cancelled", detail: "Stopped before completion" } : step));
+    setArtifact(job.snapshot.artifact ?? null); setReceipt(null);
+    setStatus(job.state === "queued" ? "idle" : job.state === "completed" ? "approved" : job.state);
+    setError(job.snapshot.message ?? "");
+    if (restore) { setAgent(job.snapshot.request.agent); setTask(job.snapshot.request.task); setSearchTerms(job.snapshot.request.searchTerms ?? ""); }
+    setJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+  };
+
+  const loadJobs = async () => {
+    setJobLoading(true);
+    try {
+      const response = await fetch("/api/agents/jobs", { cache: "no-store" });
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? "Saved jobs could not be loaded.");
+      setJobs(JobViewSchema.array().max(10).parse(value.jobs));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Saved jobs could not be loaded."); }
+    finally { setJobLoading(false); }
+  };
+  useEffect(() => {
+    if (!durable) return;
+    let active = true;
+    void fetch("/api/agents/jobs", { cache: "no-store" }).then(async (response) => {
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? "Saved jobs could not be loaded.");
+      if (active) setJobs(JobViewSchema.array().max(10).parse(value.jobs));
+    }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Saved jobs could not be loaded."); });
+    return () => { active = false; };
+  }, [durable]);
+  useEffect(() => {
+    if (!jobId || status !== "running") return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void fetch("/api/agents/jobs", { cache: "no-store" }).then(async (response) => {
+        if (!response.ok) return;
+        const value = await response.json();
+        const listed = JobViewSchema.array().max(10).parse(value.jobs);
+        const current = listed.find((job) => job.id === jobId);
+        if (active && current) { setJobs(listed); applyJob(current); }
+      }).catch(() => {});
+    }, 2500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [jobId, status]);
+
+  const jobAction = async (action: string, id?: string, extra: Record<string, unknown> = {}, signal?: AbortSignal): Promise<JobView> => {
+    const response = await fetch("/api/agents/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...(id ? { id } : {}), ...extra }), signal });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error ?? "This job action could not finish.");
+    return JobViewSchema.parse(value.job);
+  };
+  const resumeJob = async (job: JobView) => {
+    if (controllerRef.current || exportLock.current) return;
+    const controller = new AbortController(); controllerRef.current = controller;
+    applyJob(job, true); setBusy(true); setStatus("running"); setError("");
+    try { applyJob(await jobAction("resume", job.id, {}, controller.signal)); }
+    catch (cause) { setStatus(controller.signal.aborted ? "cancelled" : "failed"); setError(controller.signal.aborted ? "Stopped waiting. Refresh saved jobs to check progress." : `${cause instanceof Error ? cause.message : "Connection interrupted."} Refresh saved jobs to recover server progress.`); }
+    finally { controllerRef.current = null; setBusy(false); }
+  };
+  const stopRun = async () => {
+    controllerRef.current?.abort();
+    if (jobId) try { applyJob(await jobAction("stop", jobId)); } catch (cause) { setError(cause instanceof Error ? cause.message : "The server job could not be stopped."); }
+  };
+
   const run = async () => {
     if (controllerRef.current || exportLock.current) return;
-    const parsed = RunRequestSchema.safeParse({ agent, task, searchTerms: searchTerms.trim() || undefined });
+    const parsed = RunRequestSchema.safeParse({ agent, task, searchTerms: searchTerms.trim() || undefined, ...(agent.plugins.includes("history") ? { history: { caseId: historyCase, accessKey } } : {}) });
     if (!parsed.success) { setError("Add valid agent settings and a question between 3 and 300 characters. Optional search terms must also be between 3 and 300 characters."); return; }
     const controller = new AbortController();
     controllerRef.current = controller;
     setBusy(true); setStatus("running"); setPlan([]); setSteps([]);
     setArtifact(null); setReceipt(null); setError(""); setNotice("");
-    setRunRequest(parsed.data); setRunId(""); setCreatedAt("");
+    setRunRequest(parsed.data); setRunId(""); setCreatedAt(""); setJobId(null);
     try {
+      if (durable) {
+        const saved = await jobAction("create", undefined, { request: parsed.data }, controller.signal);
+        applyJob(saved); setStatus("running");
+        applyJob(await jobAction("resume", saved.id, {}, controller.signal));
+        return;
+      }
       const response = await fetch("/api/agents/run", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed.data), signal: controller.signal,
@@ -111,6 +189,10 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
     exportLock.current = true; setExporting(true); setError("");
     try {
       const blob = await verifiedArtifactBlob(artifact);
+      if (jobId) {
+        const claimed = await jobAction("approve", jobId, { sha256: artifact.sha256 });
+        setJobs((current) => [claimed, ...current.filter((job) => job.id !== claimed.id)]);
+      }
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url; anchor.download = artifact.filename;
@@ -135,13 +217,17 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
 
   const restoreResult = (saved: SavedRun) => {
     if (controllerRef.current || exportLock.current) return;
-    setAgent(saved.request.agent); setTask(saved.request.task); setSearchTerms(saved.request.searchTerms ?? ""); setRunRequest(saved.request);
+    setJobId(null); setAgent(saved.request.agent); setTask(saved.request.task); setSearchTerms(saved.request.searchTerms ?? ""); setRunRequest(saved.request);
     setRunId(saved.id); setCreatedAt(saved.createdAt); setPlan(saved.plan); setSteps(saved.steps);
     setArtifact(saved.artifact); setReceipt(saved.receipt ?? null); setStatus(saved.status);
     setError(""); setNotice("Saved result restored. Run again to retrieve fresh sources.");
   };
 
-  const rejectExport = () => {
+  const rejectExport = async () => {
+    if (jobId) {
+      try { const rejected = await jobAction("reject", jobId); setJobs((current) => [rejected, ...current.filter((job) => job.id !== jobId)]); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : "Export could not be rejected."); return; }
+    }
     setStatus("rejected"); setNotice("Export rejected. No download was started.");
     try { updateSavedRun(runId, "rejected"); }
     catch { setNotice("Export rejected. Saved run history could not be updated."); }
@@ -184,11 +270,13 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
         <div className="min-w-0 space-y-5">
           <section className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between gap-3"><h2 className="font-semibold">Give {agent.name || "your agent"} a task</h2><span role="status" className="shrink-0 rounded-full border border-[var(--border)] px-2.5 py-1 text-[11px] text-[var(--emerald)]">{STATUS_LABEL[status]}</span></div>
+            <label className="mb-4 flex items-start gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-xs leading-5"><input type="checkbox" checked={durable} disabled={locked} onChange={(event) => { setDurable(event.target.checked); try { localStorage.setItem("ns-agent-jobs-opt-in", event.target.checked ? "1" : "0"); } catch {} }} className="mt-1 accent-[var(--emerald)]" /><span><span className="font-medium">Save server checkpoints for this run</span><span className="mt-1 block text-[var(--text-dim)]">Stores the question, agent settings, sources and result encrypted on the server. Access expires after 7 days; expired records are removed when job storage is next accessed. Jobs are accessible through this browser’s cookie. Resume interrupted work or delete saved jobs below. Turning this off does not delete existing jobs.</span></span></label>
             <form onSubmit={(event) => { event.preventDefault(); void run(); }}>
               <label htmlFor="agent-task" className="sr-only">Agent task</label>
               <textarea id="agent-task" placeholder="What should your agent research?" value={task} onChange={(event) => setTask(event.target.value)} disabled={locked} maxLength={300} rows={3} className="w-full resize-y rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] px-4 py-3 text-[15px] leading-6 focus-ring" />
               <details className="mt-3 rounded-xl border border-[var(--border)] p-3 text-xs text-[var(--text-muted)]"><summary className="cursor-pointer">Search controls · {searchTerms.trim() ? "Custom search terms" : "Search uses your question"}</summary><label className="mt-3 block">Search terms (optional)<input value={searchTerms} onChange={(event) => setSearchTerms(event.target.value)} disabled={locked} maxLength={300} placeholder="e.g. sleep duration type 2 diabetes" className="mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm focus-ring" /></label><p className="mt-2 leading-5 text-[var(--text-dim)]">Use focused keywords for public searches. The original question still guides the brief. These terms are sent to every enabled source service.</p></details>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-3"><span className="text-[11px] text-[var(--text-dim)]">Up to 6 steps · 45-second run budget</span>{busy ? <button type="button" onClick={() => controllerRef.current?.abort()} className="btn-ghost flex items-center gap-2 rounded-lg border border-[var(--border-strong)] px-4 py-2 text-sm"><Square size={13} />Stop run</button> : <button type="submit" disabled={locked || task.trim().length < 3} className="btn-primary flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm disabled:opacity-40"><Play size={14} />Run agent</button>}</div>
+              {agent.plugins.includes("history") && <div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="text-xs">Synthetic record<select aria-label="Synthetic record" disabled={locked} value={historyCase} onChange={(event) => { const choice = SYNTHETIC_CASE_CHOICES.find((item) => item.id === event.target.value); if (!choice) return; setHistoryCase(choice.id); setAccessKey(choice.accessKey); }} className="mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm"><option value="case-a">Synthetic adult A</option><option value="case-b">Synthetic adult B</option></select></label><label className="text-xs">Synthetic access key<input aria-label="Synthetic access key" disabled={locked} value={accessKey} onChange={(event) => setAccessKey(event.target.value)} maxLength={40} className="mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-sm" /></label><p className="text-[11px] leading-5 text-[var(--text-dim)] sm:col-span-2">Demo keys are owner-a and owner-b. A mismatched key reads nothing. Record text is not used as the public search query.</p></div>}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3"><span className="text-[11px] text-[var(--text-dim)]">Up to 8 steps · 45-second run budget</span>{busy ? <button type="button" onClick={() => void stopRun()} className="btn-ghost flex items-center gap-2 rounded-lg border border-[var(--border-strong)] px-4 py-2 text-sm"><Square size={13} />Stop run</button> : <button type="submit" disabled={locked || task.trim().length < 3} className="btn-primary flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm disabled:opacity-40"><Play size={14} />Run agent</button>}</div>
             </form>
             <div className="mt-4 flex flex-wrap gap-2">{EXAMPLES.map((example) => <button key={example} type="button" onClick={() => setTask(example)} disabled={locked} className="rounded-full border border-[var(--border)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] transition hover:border-[var(--emerald)] disabled:opacity-40">{example}</button>)}</div>
             <p className="mt-4 text-[11px] leading-5 text-[var(--text-dim)]">Your question goes to NutritiScan and the enabled public search services. A configured AI provider may process the question, instructions and retrieved text. Use general research questions. <Link href="/privacy" className="underline underline-offset-2">Privacy</Link></p>
@@ -223,10 +311,22 @@ function Studio({ definitions }: { definitions: AgentDefinition[] }) {
             <details className="border-t border-[var(--border)]"><summary className="cursor-pointer px-5 py-4 text-xs text-[var(--text-muted)]">Review exact Markdown file</summary>
             <pre aria-label="Brief preview" className="max-h-[440px] overflow-auto whitespace-pre-wrap break-words p-5 font-sans text-[13px] leading-6 text-[var(--text-muted)]">{artifact.content}</pre></details>
             <div className="border-t border-[var(--border)] p-5"><div className="flex flex-wrap gap-2">{artifact.sources.map((source) => <a key={source.id} href={source.url} target="_blank" rel="noreferrer" className="max-w-full truncate rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-[11px] text-[var(--emerald)]">{source.id} ↗</a>)}</div>
-              {status === "approval" && <div className="mt-5 rounded-xl bg-[var(--bg)] p-4"><p className="text-sm font-medium">Approve this exact file for download?</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">This saves a Markdown file to your device. Review the sources and summary above. The approval preview expires in 30 minutes.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void download()} disabled={exporting} className="btn-primary flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm disabled:opacity-50"><FileDown size={14} />{exporting ? "Verifying file…" : "Approve & download"}</button><button type="button" onClick={rejectExport} disabled={exporting} className="btn-ghost rounded-lg border border-[var(--border)] px-4 py-2 text-sm">Reject export</button></div></div>}
+              {status === "approval" && <div className="mt-5 rounded-xl bg-[var(--bg)] p-4"><p className="text-sm font-medium">Approve this exact file for download?</p><p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">This saves a Markdown file to your device. Review the sources and summary above. The approval preview expires in 30 minutes.</p><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void download()} disabled={exporting} className="btn-primary flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm disabled:opacity-50"><FileDown size={14} />{exporting ? "Verifying file…" : "Approve & download"}</button><button type="button" onClick={() => void rejectExport()} disabled={exporting} className="btn-ghost rounded-lg border border-[var(--border)] px-4 py-2 text-sm">Reject export</button></div></div>}
               {receipt && <div role="status" className="mt-5 rounded-xl bg-[var(--bg)] p-4"><p className="flex items-center gap-2 text-sm font-medium text-[var(--emerald)]"><Check size={15} />File verified; browser download started.</p><p className="mt-2 break-all font-mono text-[10px] leading-5 text-[var(--text-dim)]">SHA-256: {receipt.sha256}</p><p className="mt-1 text-xs text-[var(--text-muted)]">{receipt.bytes.toLocaleString()} bytes · Check your browser downloads to confirm it saved.</p></div>}
             </div>
           </section>}
+          <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+            <div className="flex items-center justify-between gap-3"><h2 className="font-semibold">Server jobs</h2><button type="button" onClick={() => void loadJobs()} disabled={jobLoading} className="btn-ghost rounded-lg border border-[var(--border)] px-3 py-2 text-xs">{jobLoading ? "Loading…" : "Refresh saved jobs"}</button></div>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-dim)]">Checkpoints survive refreshes and connection loss. Work resumes when you choose Resume; there is no scheduled background worker. Each saved job expires after 7 days.</p>
+            {!jobs.length && <p className="mt-3 text-xs text-[var(--text-muted)]">Enable server checkpoints before running to retain progress.</p>}
+            <ul className="mt-4 space-y-3">{jobs.map((job) => <li key={job.id} className="rounded-xl border border-[var(--border)] p-4">
+              <p className="break-words text-sm font-medium">{job.snapshot.request.task}</p><p className="mt-1 text-[11px] text-[var(--text-dim)]">{job.state === "completed" ? "Export already approved" : job.state} · {job.snapshot.steps.filter((step) => step.status === "done").length} steps finished · Expires {new Date(job.expiresAt).toLocaleDateString()}</p>
+              <div className="mt-3 flex flex-wrap gap-2"><button type="button" disabled={locked} onClick={() => applyJob(job, true)} className="btn-ghost rounded-lg border border-[var(--border)] px-3 py-2 text-xs">Open job</button>{job.resumable && <button type="button" disabled={locked} onClick={() => void resumeJob(job)} className="btn-primary rounded-lg px-3 py-2 text-xs">Resume job</button>}<button type="button" disabled={locked} onClick={async () => {
+                try { const response = await fetch("/api/agents/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "delete", id: job.id }) }); if (!response.ok) throw new Error("Job could not be deleted."); setJobs((current) => current.filter((item) => item.id !== job.id)); if (jobId === job.id) setJobId(null); }
+                catch (cause) { setError(cause instanceof Error ? cause.message : "Job could not be deleted."); }
+              }} className="btn-ghost rounded-lg px-3 py-2 text-xs text-[var(--text-dim)]">Delete server job</button></div>
+            </li>)}</ul>
+          </section>
           {savedRuns.length > 0 && <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
             <h2 className="font-semibold">Saved results</h2>
             <p className="mb-4 mt-1 text-xs leading-5 text-[var(--text-dim)]">Stored only on this device when you choose Save. Restore a preview or rerun its task for fresh sources.</p>

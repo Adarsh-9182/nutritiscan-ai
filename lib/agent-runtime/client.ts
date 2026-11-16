@@ -17,7 +17,7 @@ export async function consumeRun(response: Response, onEvent: (event: RunEvent) 
   const accept = (line: string) => {
     if (!line.trim()) return;
     const event = RunEventSchema.parse(JSON.parse(line));
-    if (++events > 20 || (!runId && event.type !== "started")) throw new Error("The run stream exceeded its contract.");
+    if (++events > 24 || (!runId && event.type !== "started")) throw new Error("The run stream exceeded its contract.");
     if (terminal || (runId && runId !== event.runId)) throw new Error("The run stream was inconsistent. Please start a new run.");
     runId = event.runId;
     terminal = ["approval", "failed", "cancelled"].includes(event.type);
