@@ -1,4 +1,4 @@
-// Run against a local build. Uses real public research records and an isolated browser profile.
+// Check a local build or the public release using real public records and an isolated browser profile.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 const require = createRequire(new URL("../desktop/package.json", import.meta.url));
 const { chromium } = require("playwright-core");
 const origin = new URL(process.env.RESEARCH_BROWSER_URL ?? "http://127.0.0.1:3028");
-assert.ok(["localhost", "127.0.0.1"].includes(origin.hostname));
+assert.ok(["localhost", "127.0.0.1"].includes(origin.hostname) || origin.origin === "https://www.nutritiscan.com");
 const referenceIds = ["pubmed:35657320", "pubmed:40055522"];
 const disease = "Stage II colon cancer";
 const outcome = "Recurrence-free survival";

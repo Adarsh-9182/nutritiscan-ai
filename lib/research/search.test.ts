@@ -32,6 +32,14 @@ describe("research search planning", () => {
     expect(options.prompt).not.toContain("Unverified old prose");
     expect(keywordQuery("What is the evidence on migraine?", [{ role: "user", content: "time restricted eating" }])).not.toContain("eating");
   });
+  it("keeps a pinned disease mandatory when the planner incorrectly treats it as a synonym for an age group", async () => {
+    vi.stubEnv("GOOGLE_GENERATIVE_AI_API_KEY", "synthetic-test-key");
+    vi.mocked(generateText).mockResolvedValue({ output: { population: ["adults", "stage II colon cancer"], intervention: ["ctDNA"], comparison: [], outcome: ["survival"], designs: [] } } as never);
+    const plan = await planSearch({ ...request, searchMode: "auto", studyScope: { disease: "Stage II colon cancer" } }, signal(), vi.fn(), newTrace());
+    expect(plan.pubmed[0]).toBe("(stage ii colon cancer) AND (adults) AND (ctdna) AND (survival)");
+    expect(plan.pubmed.every((query) => query.startsWith("(stage ii colon cancer)"))).toBe(true);
+    expect(plan.trials[0]).toContain("stage ii colon cancer");
+  });
   it("reports quota failures safely and falls back to keywords", async () => {
     vi.stubEnv("GOOGLE_GENERATIVE_AI_API_KEY", "synthetic-test-key");
     vi.mocked(generateText).mockRejectedValue(Object.assign(new Error("SECRET upstream body"), { statusCode: 429 }));

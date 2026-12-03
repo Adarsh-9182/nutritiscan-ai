@@ -41,7 +41,7 @@ const DESIGN_FILTER: Record<typeof STUDY_DESIGNS[number], string> = {
 /** Matches SearchAuditSchema.query, so every query that is run can be shown in the audit. */
 export const MAX_QUERY_LENGTH = 700;
 
-function phrase(term: string): string | null {
+export function plainSearchTerm(term: string): string | null {
   const clean = term.replace(/["()[\]*:]/g, " ").replace(/\b(AND|OR|NOT)\b/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   return clean.length >= 2 ? clean : null;
 }
@@ -51,10 +51,10 @@ function phrase(term: string): string | null {
  * PubMed maps unquoted terms to MeSH headings and also searches the words, so
  * "antibiotic regimens" still finds "regimen of antibiotics". Exact quoted
  * phrases and [tiab] tags recalled less than the raw title in the Cochrane
- * recall eval. phrase() has already removed every character PubMed treats as syntax.
+ * recall eval. plainSearchTerm() strips Boolean operators and field syntax.
  */
 function concept(terms: string[]): string | null {
-  const unique = [...new Set(terms.map(phrase).filter((term): term is string => term !== null))];
+  const unique = [...new Set(terms.map(plainSearchTerm).filter((term): term is string => term !== null))];
   if (!unique.length) return null;
   return `(${unique.join(" OR ")})`;
 }
@@ -69,8 +69,10 @@ const all = (parts: (string | null)[]) => {
  * outcomes and comparators are frequently unindexed, and a design filter
  * hides everything for a question no trial has studied yet.
  */
-export function composeQueries(pico: Pico, options: { defaultTrialFilter?: boolean } = {}): string[] {
-  const population = concept(pico.population);
+export function composeQueries(pico: Pico, options: { defaultTrialFilter?: boolean; condition?: string } = {}): string[] {
+  const conditionTerm = plainSearchTerm(options.condition ?? "");
+  const condition = conditionTerm ? concept([conditionTerm]) : null;
+  const population = concept(pico.population.filter((term) => plainSearchTerm(term) !== conditionTerm));
   const intervention = concept(pico.intervention);
   // A question about an intervention is best answered by trials and reviews, which a
   // trial-type filter lifted from 5% to 21% recall@50 in the eval. The ladder drops the
@@ -78,10 +80,10 @@ export function composeQueries(pico: Pico, options: { defaultTrialFilter?: boole
   const chosen = pico.designs.length ? pico.designs : options.defaultTrialFilter !== false && pico.intervention.length ? DEFAULT_DESIGNS : [];
   const designs = chosen.length ? `(${[...new Set(chosen)].map((id) => DESIGN_FILTER[id]).join(" OR ")})` : null;
   const ladder = [
-    all([population, intervention, concept(pico.comparison), concept(pico.outcome), designs]),
-    all([population, intervention, designs]),
-    all([population, intervention]),
-    intervention ?? population,
+    all([condition, population, intervention, concept(pico.comparison), concept(pico.outcome), designs]),
+    all([condition, population, intervention, designs]),
+    all([condition, population, intervention]),
+    condition ?? intervention ?? population,
   ];
   return [...new Set(ladder.filter((query): query is string => query !== null && query.length <= MAX_QUERY_LENGTH))];
 }

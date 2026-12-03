@@ -16,6 +16,7 @@ describe("research provenance", () => {
     expect(validateScientistDraft(draft, [source])).toEqual(draft);
     expect(validateScientistDraft({ ...draft, findings: [{ ...draft.findings[0], sourceIds: ["pubmed:999"] }] }, [source])).toBeNull();
     expect(validateScientistDraft({ ...draft, findings: [{ ...draft.findings[0], excerpts: [{ sourceId: source.id, quote: "The intervention reversed human aging completely." }] }] }, [source])).toBeNull();
+    expect(validateScientistDraft({ ...draft, findings: [{ ...draft.findings[0], excerpts: [{ sourceId: source.id, quote: " ".repeat(20) }] }] }, [source])).toBeNull();
     expect(validateScientistDraft(draft, [{ ...source, metadata: { hasAbstract: false } }])).toBeNull();
   });
   it("withholds a before-and-after causal conclusion even when the reported change is quoted exactly", () => {
@@ -83,13 +84,15 @@ describe("research orchestration", () => {
   it("uses the eligible model fallback and a separate source-support check", async () => {
     vi.stubEnv("GOOGLE_GENERATIVE_AI_API_KEY", "synthetic-test-key");
     vi.mocked(generateText).mockRejectedValueOnce(new Error("quota"));
-    vi.mocked(generateText).mockResolvedValueOnce({ output: draft } as never);
+    const unfounded = { ...draft.findings[0], text: "The exposure led to lower mortality." };
+    vi.mocked(generateText).mockResolvedValueOnce({ output: { ...draft, findings: [...draft.findings, unfounded] } } as never);
     vi.mocked(generateText).mockResolvedValueOnce({ output: { items: [{ index: 0, verdict: "supported", reason: "The passage supports the association statement.", evidenceIndexes: [0] }] } } as never);
     const studyScope = { disease: "Stage II colon cancer", outcome: "Recurrence-free survival" };
     const result = await draftScience({ ...request, studyScope }, [source], signal(), vi.fn());
     expect(JSON.parse(vi.mocked(generateText).mock.calls[2][0].prompt as string).studyScope).toEqual(studyScope);
     expect(result?.model).toBe(RESEARCH_MODELS[1]);
     expect(result?.answer.findings).toHaveLength(1);
+    expect(result?.answer.limitations.join(" ")).toContain("1 draft finding(s) withheld");
     expect(generateText).toHaveBeenCalledTimes(3);
   });
   it("withholds unsupported findings instead of returning them as successful research", async () => {
