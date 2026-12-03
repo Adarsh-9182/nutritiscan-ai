@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { SourceSchema } from "@/lib/agent-runtime/contracts";
 
+import { StudyScope, SelectedRecordIds } from "./study-context";
+
 export const ResearchMode = z.enum(["evidence", "hypotheses", "study-plan"]);
 export const ResearchChatRequest = z.object({
   message: z.string().trim().min(3).max(2000),
@@ -8,6 +10,8 @@ export const ResearchChatRequest = z.object({
   searchMode: z.enum(["auto", "manual"]).optional(),
   mode: ResearchMode,
   sources: z.array(z.enum(["pubmed", "trials"])).min(1).max(2).refine((v) => new Set(v).size === v.length),
+  studyScope: StudyScope.optional(),
+  selectedRecordIds: SelectedRecordIds.optional(),
   history: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(4000) }).strict()).max(8),
 }).strict();
 export type ResearchRequest = z.infer<typeof ResearchChatRequest>;
@@ -53,6 +57,7 @@ export const ResearchResult = z.object({
   coverage: z.array(z.object({ source: z.enum(["pubmed", "trials"]), status: z.enum(["done", "empty", "failed"]), count: z.number().int().min(0).max(10) }).strict()).max(2),
   retrievedAt: z.string().datetime(),
   // Optional for backwards compatibility with device-local version 1 history.
+  missingSelectedIds: SelectedRecordIds.optional(),
   searches: z.array(ResearchSearch).max(8).optional(),
   diagnostics: z.array(ResearchDiagnostic).max(12).optional(),
   metrics: z.object({ durationMs: z.number().int().nonnegative(), modelCalls: z.number().int().min(0).max(10), inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() }).strict().optional(),

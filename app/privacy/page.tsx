@@ -60,8 +60,9 @@ export default function Page() {
         snapshot does not erase device copies or downloaded files. Account deletion
         removes the stored research snapshot as well. Hosting backup copies follow
         the host’s retention policy. Research searches and model-assisted follow-ups
-        still send their selected public research context to configured sources and
-        AI providers; saved source-review notes are excluded from model context.
+        use the study fields you enter to form public search terms. Selected record IDs go to the
+        corresponding public databases. Configured AI providers receive the question, study
+        fields, relevant conversation history and retrieved evidence. Source-review notes stay out of model requests.
       </p>
       <h2>Mac desktop research preview</h2>
       <p>

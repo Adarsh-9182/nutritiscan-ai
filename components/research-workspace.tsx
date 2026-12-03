@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type
 import { ArrowUp, BookOpen, ChevronRight, Copy, Download, FlaskConical, HeartPulse, History, Lightbulb, LoaderCircle, Moon, PanelLeft, Plus, Search, SlidersHorizontal, Square, Sun, Trash2, X } from "lucide-react";
 import type { AgentSource } from "@/lib/agent-runtime/contracts";
 import type { ResearchReply, ResearchRequest } from "@/lib/research/contracts";
-import { consumeResearch, readResearch, replyText, researchExport, researchTimestamp, saveResearch, type ResearchThread, type ResearchTurn } from "@/lib/research/client";
+import { consumeResearch, readResearch, researchHistory, includedRecords, researchExport, researchTimestamp, saveResearch, type ResearchThread, type ResearchTurn } from "@/lib/research/client";
 import { researchBackup, mergeResearchBackup, type ResearchBackup } from "@/lib/research/backup";
 import { includedSourcesRis } from "@/lib/research/references";
 import { ResearchProjects, ResearchProjectTitle } from "./research-projects";
@@ -14,6 +14,8 @@ import { ResearchBrief } from "./research-evidence-brief";
 import { ResearchProtocol } from "./research-protocol";
 import { createStudyProtocol, StudyProtocolSchema, type StudyProtocol } from "@/lib/research/protocol";
 import { EvidenceBriefSchema, type EvidenceBrief } from "@/lib/research/brief";
+import { ResearchStudyContext } from "./research-study-context";
+import { studyScopeText, type StudyScope } from "@/lib/research/study-context";
 import { ResearchEvidence } from "./research-evidence";
 import { ResearchSourceReview } from "./research-source-review";
 import { SourceReviewSchema, sourceReviewCsv, type SourceReview } from "@/lib/research/source-review";
@@ -48,9 +50,12 @@ export default function ResearchWorkspace() {
   const hydrated = useSyncExternalStore(subscribeHydration, () => true, () => false);
   const [rail, setRail] = useState(false);
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState<ResearchRequest["mode"]>("evidence");
+  const initialRequest = initial.threads.find((t) => t.id === initial.activeId)?.turns.at(-1)?.request;
+  const [mode, setMode] = useState<ResearchRequest["mode"]>(initialRequest?.mode ?? "evidence");
   const [query, setQuery] = useState(() => { const t = initial.threads.find((t) => t.id === initial.activeId); return t?.turns.at(-1)?.request.searchMode === "manual" ? t.query : ""; });
-  const [enabled, setEnabled] = useState<ResearchRequest["sources"]>(["pubmed", "trials"]);
+  const [newScope, setNewScope] = useState<StudyScope>({});
+  const [recordIds, setRecordIds] = useState<string[]>([]);
+  const [enabled, setEnabled] = useState<ResearchRequest["sources"]>(initialRequest?.sources ?? ["pubmed", "trials"]);
   const [busy, setBusy] = useState(false);
   const [briefTurn, setBriefTurn] = useState<string | null>(null);
   const [steps, setSteps] = useState<string[]>([]);
@@ -62,6 +67,16 @@ export default function ResearchWorkspace() {
   const end = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const thread = threads.find((t) => t.id === activeId);
+
+  const scope = thread ? thread.studyScope ?? {} : newScope;
+  const availableRecords = includedRecords(thread).filter((source) => enabled.includes(source.kind === "paper" ? "pubmed" : "trials"));
+  const selectedIds = recordIds.filter((id) => availableRecords.some((source) => source.id === id));
+
+  function editScope(value: StudyScope) {
+    if (locked.current) return;
+    if (thread) update(thread.id, (current) => ({ ...current, studyScope: value, updatedAt: researchTimestamp() }));
+    else setNewScope(value);
+  }
 
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => { end.current?.scrollIntoView?.({ block: "end", behavior: "auto" }); }, [activeId, thread?.turns.length, busy]);
@@ -76,10 +91,19 @@ export default function ResearchWorkspace() {
     catch { setNotice("Your work is open in this tab but could not be saved on this device. Export it or delete an older research conversation before closing."); }
   }
   function update(id: string, change: (value: ResearchThread) => ResearchThread) { persist(snapshot.current.map((t) => t.id === id ? change(t) : t), id); }
-  function open(t: ResearchThread) { if (locked.current) return; setActiveId(t.id); setQuery(t.turns.at(-1)?.request.searchMode === "manual" ? t.query : ""); setInput(""); setInspected(null); setRail(false); setSteps([]); persist(snapshot.current, t.id); }
+  function resetComposer(target?: ResearchThread) {
+    const last = target?.turns.at(-1)?.request;
+    setNewScope({}); setRecordIds([]); setInput(""); setInspected(null); setSteps([]);
+    setMode(last?.mode ?? "evidence"); setEnabled(last?.sources ?? ["pubmed", "trials"]);
+    setQuery(last?.searchMode === "manual" ? last.query : "");
+  }
+  function open(t: ResearchThread) {
+    if (locked.current) return;
+    resetComposer(t); setActiveId(t.id); setRail(false); persist(snapshot.current, t.id);
+  }
   function newConversation() {
     if (locked.current) return;
-    setActiveId(null); setQuery(""); setInput(""); setInspected(null); setRail(false); setSteps([]); persist(snapshot.current, null); composer.current?.focus();
+    resetComposer(); setActiveId(null); setRail(false); persist(snapshot.current, null); composer.current?.focus();
   }
   async function send(text: string, retry?: ResearchTurn, repeatRequest?: ResearchTurn["request"]): Promise<void> {
     if (locked.current || text.trim().length < 3) return;
@@ -88,21 +112,22 @@ export default function ResearchWorkspace() {
     if (retry && current?.turns.at(-1)?.id !== retry.id) return;
     // Investigator-authored work stays attached to its original source snapshot.
     // A fresh search is a new turn rather than a replacement for that work.
-    if (retry?.protocol) return send(text, undefined, retry.request);
+    if (retry?.protocol || retry?.briefs?.length || retry?.sourceReviews?.length) return send(text, undefined, retry.request);
     if (!current && snapshot.current.length >= 8) { setNotice("You have eight saved research conversations. Export and delete an older one before starting another."); return; }
     if (current && !retry && current.turns.length >= 12) { setNotice("This conversation has reached twelve questions. Start a new research conversation to keep context focused."); return; }
     locked.current = true; setBusy(true); setNotice(""); setSteps([]); setInput(""); setInspected(null);
     const abort = new AbortController(); controller.current = abort;
     const requestedAt = researchTimestamp();
-    if (!current) current = { id: crypto.randomUUID(), title: text.slice(0, 160), query: query.trim(), updatedAt: requestedAt, turns: [] };
+    if (!current) current = { id: crypto.randomUUID(), title: text.slice(0, 160), query: query.trim(), updatedAt: requestedAt, studyScope: newScope, turns: [] };
     const id = current.id;
-    const request = repeatRequest ?? retry?.request ?? { message: text.trim(), query: query.trim(), searchMode: query.trim() ? "manual" as const : "auto" as const, mode, sources: enabled };
+    const request = repeatRequest ?? retry?.request ?? { message: text.trim(), query: query.trim(), searchMode: query.trim() ? "manual" as const : "auto" as const, mode, sources: enabled,
+      ...(studyScopeText(scope) ? { studyScope: { ...scope } } : {}),
+      ...(selectedIds.length ? { selectedRecordIds: selectedIds } : {}),
+    };
     const turn: ResearchTurn = { id: retry?.id ?? crypto.randomUUID(), request, phase: "working", reply: null };
     const previous = retry ? current.turns.slice(0, -1) : current.turns;
-    const history: ResearchRequest["history"] = previous.flatMap((t) => [
-      { role: "user" as const, content: t.request.message },
-      ...(t.reply ? [{ role: "assistant" as const, content: replyText(t.reply).slice(0, 4000) }] : []),
-    ]).slice(-8);
+    const history = researchHistory(previous, request);
+    setRecordIds([]);
     current = { ...current, query: request.query, updatedAt: requestedAt, turns: retry ? [...previous, turn] : [...current.turns, turn] };
     setActiveId(id); setQuery(request.query);
     persist(snapshot.current.some((t) => t.id === id) ? snapshot.current.map((t) => t.id === id ? current! : t) : [current, ...snapshot.current], id);
@@ -127,7 +152,7 @@ export default function ResearchWorkspace() {
     try { localStorage.setItem(THEME_KEY, value); }
     catch { setNotice("Theme changed for this tab. This device could not save your theme preference."); }
   }
-  function remove(id: string) { if (locked.current) return; const next = snapshot.current.filter((t) => t.id !== id); const selected = activeId === id ? null : activeId; persist(next, selected); if (!selected) { setActiveId(null); setQuery(""); setInspected(null); } }
+  function remove(id: string) { if (locked.current) return; const next = snapshot.current.filter((t) => t.id !== id); const selected = activeId === id ? null : activeId; persist(next, selected); if (!selected) { resetComposer(); setActiveId(null); } }
   function reviewSource(turnId: string, sourceId: string, value: { decision: SourceReview["decision"]; note: string } | null) {
     if (locked.current || !activeId) return;
     const current = snapshot.current.find((t) => t.id === activeId)?.turns.find((t) => t.id === turnId);
@@ -146,12 +171,12 @@ export default function ResearchWorkspace() {
     locked.current = true; setBusy(true); setBriefTurn(turnId); setNotice("");
     const abort = new AbortController(); controller.current = abort;
     try {
-      const response = await fetch("/api/research/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: turn.request.message, sourceIds }), signal: abort.signal });
+      const response = await fetch("/api/research/brief", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question: turn.request.message, sourceIds, studyScope: turn.request.studyScope }), signal: abort.signal });
       const body = await response.json();
       if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : "Brief could not finish. Retry later.");
       const brief = EvidenceBriefSchema.parse(body);
       abort.signal.throwIfAborted();
-      if (brief.question !== turn.request.message || brief.selectedIds.length !== sourceIds.length || brief.selectedIds.some((sourceId) => !sourceIds.includes(sourceId))) throw new Error("Brief selection did not match this question. Existing work is unchanged.");
+      if (brief.question !== turn.request.message || studyScopeText(brief.studyScope) !== studyScopeText(turn.request.studyScope) || brief.selectedIds.length !== sourceIds.length || brief.selectedIds.some((sourceId) => !sourceIds.includes(sourceId))) throw new Error("Brief selection did not match this question. Existing work is unchanged.");
       update(id, (t) => ({ ...t, updatedAt: researchTimestamp(), turns: t.turns.map((v) => v.id === turnId ? { ...v, briefs: [...(v.briefs ?? []), brief] } : v) }));
     } catch (e) { setNotice(abort.signal.aborted ? "Brief generation stopped. Saved versions are unchanged." : messageOf(e)); }
     finally { locked.current = false; setBusy(false); setBriefTurn(null); controller.current = null; }
@@ -166,7 +191,7 @@ export default function ResearchWorkspace() {
     if (!turn?.reply || turn.phase !== "done" || turn.protocol) return;
     const ids = turn.reply.sources.filter((source) => turn.sourceReviews?.some((review) => review.sourceId === source.id && review.decision === "include")).map((source) => source.id);
     try {
-      const protocol = createStudyProtocol(turn.request.message, ids, turn.reply);
+      const protocol = createStudyProtocol(turn.request.message, ids, turn.reply, turn.request.studyScope);
       update(activeId, (t) => ({ ...t, updatedAt: researchTimestamp(), turns: t.turns.map((v) => v.id === turnId ? { ...v, protocol } : v) }));
     } catch { setNotice("Choose valid included sources from this question before creating a protocol."); }
   }
@@ -247,8 +272,14 @@ export default function ResearchWorkspace() {
                 {turn.error && <div role="alert" className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] p-4 text-sm leading-6"><p>{turn.error}</p>{index === thread.turns.length - 1 && <button type="button" disabled={busy} onClick={() => void send(turn.request.message, turn)} className="mt-3 text-xs font-medium text-[var(--emerald)]">Retry question</button>}</div>}
                 {turn.reply && <ResearchAnswer reply={turn.reply} onInspect={(source, quote) => setInspected({ source, quote })} onCopy={() => void copy(turn.request, turn.reply!, turn.sourceReviews, thread.importedAt, turn.protocol)} onExport={() => download(researchExport(turn.request, turn.reply!, turn.sourceReviews, thread.importedAt, turn.protocol), "nutritiscan-research.txt", "text/plain;charset=utf-8")} sourceReview={<ResearchSourceReview reply={turn.reply} reviews={turn.sourceReviews} disabled={busy} onReview={(sourceId, value) => reviewSource(turn.id, sourceId, value)} onInspect={(source) => setInspected({ source })} onExportReferences={() => download(includedSourcesRis(turn.reply!, turn.sourceReviews), "nutritiscan-included-sources.ris", "application/x-research-info-systems;charset=utf-8")} onExport={() => download(sourceReviewCsv(turn.request.message, turn.reply!, turn.sourceReviews), "nutritiscan-source-review.csv", "text/csv;charset=utf-8")} />} />}
                 {turn.reply && <ResearchBrief turn={turn} disabled={busy} generating={briefTurn === turn.id} imported={Boolean(thread.importedAt)} onBuild={() => buildBrief(turn.id)} onEdit={(id, patch) => editBrief(turn.id, id, patch)} onDelete={(id) => deleteBrief(turn.id, id)} onInspect={(source, quote) => setInspected({ source, quote })} onDownload={download} onNotice={setNotice} />}
+                {(studyScopeText(turn.request.studyScope) || turn.request.selectedRecordIds?.length) ? <details className="mt-3 text-xs">
+                  <summary className="cursor-pointer">Study context used for this question</summary>
+                  <p className="mt-2 whitespace-pre-wrap">{studyScopeText(turn.request.studyScope)}</p>
+                  {turn.request.selectedRecordIds?.length ? <p className="mt-2">Requested earlier records · {turn.request.selectedRecordIds.join(", ")}</p> : null}
+                  {turn.reply?.missingSelectedIds?.length ? <p role="status">Unavailable this run · {turn.reply.missingSelectedIds.join(", ")}</p> : null}
+                </details> : null}
                 {turn.reply && <ResearchProtocol turn={turn} disabled={busy} imported={Boolean(thread.importedAt)} onCreate={() => createProtocol(turn.id)} onEdit={(patch) => editProtocol(turn.id, patch)} onDownload={download} onNotice={setNotice} />}
-                {turn.reply?.status === "sources-only" && index === thread.turns.length - 1 && <button type="button" disabled={busy} onClick={() => void send(turn.request.message, turn)} className="mt-4 rounded-lg border border-[var(--border)] px-3 py-2 text-xs text-[var(--emerald)] disabled:opacity-40">{turn.protocol ? "Repeat search, keep protocol" : "Retry research"}</button>}
+                {turn.reply?.status === "sources-only" && index === thread.turns.length - 1 && <button type="button" disabled={busy} onClick={() => void send(turn.request.message, turn)} className="mt-4 rounded-lg border border-[var(--border)] px-3 py-2 text-xs text-[var(--emerald)] disabled:opacity-40">{turn.protocol ? "Repeat search, keep protocol" : turn.briefs?.length || turn.sourceReviews?.length ? "Repeat search, keep review" : "Retry research"}</button>}
                 {turn.reply && index === thread.turns.length - 1 && <div className="mt-5 flex flex-wrap gap-2">{[{ label: "Challenge the hypothesis", mode: "hypotheses" as const, text: "Challenge the current explanation. Propose competing hypotheses and what evidence would falsify them." }, { label: "Plan an independent test", mode: "study-plan" as const, text: "Plan an independent replication test for the findings above, including confounders, controls and appropriate endpoints." }].map((f) => <button key={f.label} disabled={busy} type="button" onClick={() => { setMode(f.mode); setInput(f.text); composer.current?.focus(); }} className="rounded-full border border-[var(--border)] px-3 py-2 text-[11px] text-[var(--text-muted)] hover:text-[var(--text)]">{f.label} →</button>)}</div>}
               </div>
             </section>)}</div>}
@@ -257,6 +288,7 @@ export default function ResearchWorkspace() {
         </div>
         <div className="mx-auto w-full max-w-3xl shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom))] sm:px-7">
           {notice && <p role="status" className="mb-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-2 text-xs leading-5">{notice}</p>}
+          <ResearchStudyContext scope={scope} onEdit={editScope} records={availableRecords} selected={selectedIds} onSelect={setRecordIds} disabled={busy} />
           <form onSubmit={submit} className="rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-3 shadow-lg">
             <div className="mb-2 flex flex-wrap gap-1" aria-label="Research objective">{MODES.map(({ id, label, icon: Icon }) => <button type="button" key={id} disabled={busy} aria-pressed={mode === id} onClick={() => setMode(id)} className={`flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[11px] ${mode === id ? "bg-[var(--said)] text-[var(--emerald)]" : "text-[var(--text-dim)]"}`}><Icon size={12} />{label}</button>)}</div>
             <label htmlFor="research-message" className="sr-only">Research message</label><textarea ref={composer} id="research-message" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!busy) void send(input); } }} disabled={busy} maxLength={2000} rows={2} placeholder={thread ? "Continue the investigation…" : "Ask a biology or disease-research question…"} className="max-h-36 min-h-16 w-full resize-y bg-transparent px-2 py-2 text-base leading-6 text-[var(--text)] outline-none placeholder:text-[var(--text-dim)]" />

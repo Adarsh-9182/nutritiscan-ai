@@ -23,6 +23,10 @@ export async function POST(request: Request) {
   const parsed = ResearchChatRequest.safeParse(body.value);
   if (!parsed.success || (parsed.data.searchMode === "manual" && parsed.data.query.length < 3)) return Response.json({ error: "Enter a research question, valid search terms and at least one public source." }, { status: 400 });
 
+  if (parsed.data.selectedRecordIds?.some((id) => !parsed.data.sources.includes(id.startsWith("pubmed:") ? "pubmed" : "trials"))) {
+    return Response.json({ error: "Enable the database for each selected earlier record." }, { status: 400 });
+  }
+
   const cancel = new AbortController();
   const signal = AbortSignal.any([request.signal, cancel.signal, AbortSignal.timeout(55_000)]);
   const encoder = new TextEncoder();

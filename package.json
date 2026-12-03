@@ -19,6 +19,7 @@
     "prebuild": "node scripts/pdf-worker.mjs",
     "migrate:workspace": "node scripts/workspace-migrate.mjs",
     "test:e2e": "node scripts/smoke-workspace.mjs",
+    "test:disease-browser": "node scripts/smoke-disease-research.mjs",
     "test:study-browser": "node scripts/smoke-study-planning.mjs"
   },
   "dependencies": {

@@ -31,7 +31,7 @@ export function parseResearchBackup(raw: string): ResearchBackup {
 }
 const contents = (t: ResearchThread) => {
   const checked = ResearchThreadSchema.parse(t);
-  return JSON.stringify({ title: checked.title, query: checked.query, updatedAt: checked.updatedAt, turns: checked.turns });
+  return JSON.stringify({ title: checked.title, query: checked.query, studyScope: checked.studyScope, updatedAt: checked.updatedAt, turns: checked.turns });
 };
 
 /** Merge without replacing or evicting local work. Conflicts become separate conversations. */

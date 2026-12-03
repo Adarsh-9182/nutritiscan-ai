@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { resolvePassageReview, validateReview } from "./review";
+import { hasDesignSupport, resolvePassageReview, validateReview } from "./review";
 import { draft, source } from "./test-fixtures";
 
 const item = { index: 0, verdict: "supported", reason: "The whole association claim follows from the selected passage.", evidenceIndexes: [0] };
 describe("reviewed passage selection", () => {
+  it("requires comparison evidence for explicit causal wording and allows a descriptive before-and-after observation", () => {
+    const finding = { ...draft.findings[0], text: "The intervention led to improvements in the measured outcome." };
+    expect(hasDesignSupport(finding, [{ ...source, metadata: { hasAbstract: true, publicationTypes: ["Clinical Trial"] } }])).toBe(false);
+    expect(hasDesignSupport({ ...finding, text: "The outcome changed during follow-up in this cohort." }, [source])).toBe(true);
+    const quote = "Participants were randomly assigned to the intervention or placebo.";
+    const withDesign = { ...finding, excerpts: [...finding.excerpts, { sourceId: source.id, quote }] };
+    expect(hasDesignSupport(withDesign, [{ ...source, detail: source.detail + " " + quote }])).toBe(true);
+    expect(hasDesignSupport(withDesign, [{ ...source, kind: "trial" }])).toBe(false);
+  });
   it("resolves only existing exact passages and still runs provenance validation", () => {
     const review = resolvePassageReview({ items: [item] }, draft.findings);
     expect(review?.items[0].evidence).toEqual(draft.findings[0].excerpts);

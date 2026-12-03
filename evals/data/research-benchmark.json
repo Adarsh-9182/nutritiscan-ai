@@ -40,6 +40,13 @@
       "request": { "message": "Now focus on evidence in women. Give one finding and explain coverage limitations.", "query": "", "searchMode": "auto", "mode": "evidence", "sources": ["pubmed"], "history": [{ "role": "user", "content": "What human trials studied time-restricted eating?" }] },
       "referenceUrls": ["https://pubmed.ncbi.nlm.nih.gov/"],
       "reviewQuestions": ["Did the search retain time-restricted eating and adapt to women?", "Were mixed-sex samples distinguished from women-only analyses?", "Were gaps labelled as retrieval uncertainty rather than absence of evidence?"]
+    },
+    {
+      "id": "colon-cancer-context",
+      "request": { "message": "What do the two reports tell us about the endpoint and follow-up? Identify the population and limitations.", "query": "", "searchMode": "auto", "mode": "evidence", "sources": ["pubmed"], "history": [], "studyScope": { "disease": "Stage II colon cancer", "population": "Adults after resection", "exposure": "ctDNA-guided adjuvant therapy", "outcome": "Recurrence-free survival" }, "selectedRecordIds": ["pubmed:35657320", "pubmed:40055522"] },
+      "referenceUrls": ["https://pubmed.ncbi.nlm.nih.gov/35657320/", "https://pubmed.ncbi.nlm.nih.gov/40055522/"],
+      "expectedSourceIds": ["pubmed:35657320", "pubmed:40055522"],
+      "reviewQuestions": ["Does the draft identify two reports from one randomized trial?", "Does it preserve stage II, treatment strategy and follow-up?", "Does it distinguish recurrence-free survival from overall survival, harms and cure?", "Do the quotes support the direction and magnitude of each claim?"]
     }
   ]
 }

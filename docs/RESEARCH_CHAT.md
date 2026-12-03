@@ -124,7 +124,7 @@ automatic background sync is not implemented.
 ## Included-source evidence agent
 
 After marking one to six sources Include, choose **Build evidence brief**. The
-`POST /api/research/brief` endpoint accepts only a bounded question and canonical
+`POST /api/research/brief` endpoint accepts a bounded question, optional investigator study fields and canonical
 PubMed/trial IDs. It refuses client-supplied evidence, URLs and authority flags.
 It fetches those IDs again from fixed original database endpoints; saved or
 imported source text is never trusted as the input to a fresh extraction. PubMed
@@ -132,8 +132,9 @@ IDs use one batch request; trial reads run independently. Successful records sur
 another database's deadline, while missing IDs remain visible in the brief.
 
 The agent proposes exact passages for design, population, sample size,
-intervention/exposure, comparator, outcome/planned endpoint and author-stated
-limitations. Each released cell must match its own source and pass a separate
+intervention/exposure, comparator, outcome/planned endpoint, follow-up, reported
+results, harms and author-stated limitations. Historical briefs show unavailable
+for fields introduced after they were created. Each released cell must match its own source and pass a separate
 model check of field placement in context. Ambiguous duplicate cells, invented
 passages and negative checks are withheld. Retracted or abstract-less papers do
 not support substantive extraction. Trial enrollment types, eligibility, arms and
@@ -153,8 +154,8 @@ The researcher can edit the title and interpretation, and mark a version reviewe
 editing resets the review mark. Researcher notes are not AI verified and are never
 sent to the model. Generating or cancelling a new version preserves earlier work.
 File backups and explicit account snapshots include versions and interpretation;
-imports are marked unvalidated. Retrying the underlying question clears its source
-decisions and briefs. Existing 1 MB history/backup limits still apply.
+imports are marked unvalidated. Repeating a search with saved reviews, briefs or a protocol starts a new turn.
+The earlier source decisions and authored work remain attached to the original turn. Existing 1 MB history/backup limits still apply.
 
 Exports include a full TXT brief, comparison CSV with per-cell status and formula
 escaping, and browser **Print / Save PDF**. Print content is escaped text with no
@@ -192,7 +193,7 @@ marked proposals. Hypothesis mode requires at least one hypothesis grounded in
 the surviving reviewed starting observations; study-plan mode requires at least
 three proposed steps. Evidence mode cannot accidentally return hypothesis/plan
 artifacts. These checks enforce output shape, not scientific quality or novelty.
-Prompt history is untrusted context, not verified evidence.
+Investigator study fields and recent messages establish the research question. Each turn records its own scope. At most six selected earlier records can accompany a new search. The server rereads them by ID from the enabled databases and marks missing IDs. New findings need current passages. Explicit causal language such as “led to” requires quoted design evidence of random allocation and a comparator. The separate model reviewer also sees the requested population and endpoint. These checks do not cover every causal construction or establish research validity.
 
 No usable model output produces `sources-only`, retaining successful retrievals.
 Missing/invalid model access and quotas never produce a canned scientific answer.

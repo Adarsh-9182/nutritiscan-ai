@@ -2,20 +2,29 @@ import { z } from "zod";
 import { SourceSchema, type AgentSource } from "@/lib/agent-runtime/contracts";
 import { ScientistDraft } from "./contracts";
 
-export const BRIEF_FIELDS = ["design", "population", "sample", "intervention", "comparator", "endpoint", "limitations"] as const;
-export const BRIEF_LABELS: Record<typeof BRIEF_FIELDS[number], string> = { design: "Study design", population: "Population", sample: "Sample size", intervention: "Intervention / exposure", comparator: "Comparator", endpoint: "Outcome / planned endpoint", limitations: "Stated limitations" };
-export const BriefSourceId = z.string().regex(/^(pubmed:\d{1,12}|trials:NCT\d{8})$/);
-export const BriefRequest = z.object({ question: z.string().trim().min(3).max(2000), sourceIds: z.array(BriefSourceId).min(1).max(6).refine((ids) => new Set(ids).size === ids.length) }).strict();
+import { PublicRecordId, StudyScope, studyScopeText } from "./study-context";
+
+export const BRIEF_FIELDS = ["design", "population", "sample", "intervention", "comparator", "endpoint", "followUp", "results", "harms", "limitations"] as const;
+export const BRIEF_LABELS: Record<typeof BRIEF_FIELDS[number], string> = { design: "Study design", population: "Population", sample: "Sample size", intervention: "Intervention / exposure", comparator: "Comparator", endpoint: "Outcome / planned endpoint", followUp: "Follow-up or planned assessment time", results: "Reported outcome results", harms: "Reported harms", limitations: "Stated limitations" };
+export const BriefSourceId = PublicRecordId;
+export const BriefRequest = z.object({ studyScope: StudyScope.optional(), question: z.string().trim().min(3).max(2000), sourceIds: z.array(BriefSourceId).min(1).max(6).refine((ids) => new Set(ids).size === ids.length) }).strict();
 export const BriefCell = z.discriminatedUnion("status", [
   z.object({ status: z.literal("quoted"), quote: z.string().min(8).max(600) }).strict(),
   z.object({ status: z.enum(["not-found", "withheld", "unavailable"]) }).strict(),
 ]);
-export const BriefRow = z.object({ sourceId: BriefSourceId, cells: z.record(z.enum(BRIEF_FIELDS), BriefCell) }).strict();
+// Earlier briefs never assessed these three fields. Preserve that distinction on restore.
+const previouslyUnassessed = BriefCell.default({ status: "unavailable" });
+const BriefCells = z.object({
+  design: BriefCell, population: BriefCell, sample: BriefCell, intervention: BriefCell,
+  comparator: BriefCell, endpoint: BriefCell, limitations: BriefCell,
+  followUp: previouslyUnassessed, results: previouslyUnassessed, harms: previouslyUnassessed,
+}).strict();
+export const BriefRow = z.object({ sourceId: BriefSourceId, cells: BriefCells }).strict();
 const normalize = (s: string) => s.replace(/\s+/g, " ").trim();
 export const usableBriefSource = (s: AgentSource) => s.kind === "trial" || (s.kind === "paper" && s.metadata?.hasAbstract === true && !s.metadata.publicationTypes?.some((t) => /retract/i.test(t)));
 
 export const EvidenceBriefSchema = z.object({
-  id: z.string().min(1).max(80), question: z.string().min(3).max(2000),
+  studyScope: StudyScope.optional(), id: z.string().min(1).max(80), question: z.string().min(3).max(2000),
   selectedIds: z.array(BriefSourceId).min(1).max(6), missingIds: z.array(BriefSourceId).max(6),
   sources: z.array(SourceSchema).min(1).max(6), rows: z.array(BriefRow).min(1).max(6),
   createdAt: z.iso.datetime(), models: z.array(z.string().max(120)).max(8),
@@ -30,6 +39,9 @@ export const EvidenceBriefSchema = z.object({
   }
   for (const row of brief.rows) {
     const source = brief.sources.find((s) => s.id === row.sourceId);
+    if (source?.kind === "trial" && (row.cells.results.status === "quoted" || row.cells.harms.status === "quoted")) {
+      ctx.addIssue({ code: "custom", message: "Registry descriptions cannot supply observed results or harms." });
+    }
     if (!source || Object.values(row.cells).some((cell) => cell.status === "quoted" && (!usableBriefSource(source) || !normalize(source.detail).includes(normalize(cell.quote))))) ctx.addIssue({ code: "custom", message: "Brief passages must belong to their source." });
   }
   for (const finding of brief.answer?.findings ?? []) {
@@ -49,7 +61,7 @@ export function briefCellText(cell: z.infer<typeof BriefCell>) { return cell.sta
 
 export function briefText(brief: EvidenceBrief, imported = false, stale = false): string {
   return [brief.title, "NutritiScan evidence brief — researcher review required", ...(imported ? ["Imported backup: source and model checks have not been revalidated."] : []), ...(stale ? ["Current relevance decisions differ from the selection used for this brief."] : []),
-    `Question: ${brief.question}`, `Retrieved: ${brief.createdAt}`, `Selected sources: ${brief.selectedIds.join(", ")}`, `Missing records: ${brief.missingIds.join(", ") || "None"}`,
+    `Question: ${brief.question}`, ...(studyScopeText(brief.studyScope) ? [`Investigator study context\n${studyScopeText(brief.studyScope)}`] : []), `Retrieved: ${brief.createdAt}`, `Selected sources: ${brief.selectedIds.join(", ")}`, `Missing records: ${brief.missingIds.join(", ") || "None"}`,
     "Scope: available abstracts and registry metadata only. Selected records are not an exhaustive review. Exact passages and model field checks do not grade study quality. Registry endpoints are study descriptions, not efficacy results.",
     ...brief.rows.map((row) => { const s = brief.sources.find((s) => s.id === row.sourceId)!; return `${s.title}\n${s.id}\n${s.url}\n${BRIEF_FIELDS.map((f) => `${BRIEF_LABELS[f]}: ${briefCellText(row.cells[f])}`).join("\n")}`; }),
     ...(brief.answer ? ["Model source-checked findings", ...brief.answer.findings.map((f) => `${f.text}\n${f.excerpts.map((e) => `[${e.sourceId}] ${e.quote}`).join("\n")}`), "Limitations", ...brief.answer.limitations] : ["Narrative unavailable: no source-checked model summary was returned."]),
@@ -58,9 +70,10 @@ export function briefText(brief: EvidenceBrief, imported = false, stale = false)
 }
 const csvCell = (s: string) => `"${(/^[\s\u0000-\u001f]*[=+\-@]|^[\t\r\n]/u.test(s) ? `'${s}` : s).replaceAll('"', '""')}"`;
 export function briefCsv(brief: EvidenceBrief) {
-  const rows = [["Question", "Source ID", "Title", "URL", "Retrieved", ...BRIEF_FIELDS.flatMap((f) => [BRIEF_LABELS[f], `${BRIEF_LABELS[f]} status`])], ...brief.rows.map((row) => {
+  const scope = studyScopeText(brief.studyScope);
+  const rows = [["Question", ...(scope ? ["Investigator study context"] : []), "Source ID", "Title", "URL", "Retrieved", ...BRIEF_FIELDS.flatMap((f) => [BRIEF_LABELS[f], `${BRIEF_LABELS[f]} status`])], ...brief.rows.map((row) => {
     const source = brief.sources.find((s) => s.id === row.sourceId)!;
-    return [brief.question, source.id, source.title, source.url, brief.createdAt, ...BRIEF_FIELDS.flatMap((f) => [briefCellText(row.cells[f]), row.cells[f].status])];
+    return [brief.question, ...(scope ? [scope] : []), source.id, source.title, source.url, brief.createdAt, ...BRIEF_FIELDS.flatMap((f) => [briefCellText(row.cells[f]), row.cells[f].status])];
   })];
   return `\uFEFF${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }

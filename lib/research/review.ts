@@ -2,6 +2,23 @@ import { z } from "zod";
 import type { AgentSource } from "@/lib/agent-runtime/contracts";
 import type { ScientistOutput } from "./contracts";
 
+// Backstop for explicit English causal attribution. Descriptive comparisons and estimated
+// associations still go through the normal passage review in every supported language.
+export function hasDesignSupport(finding: ScientistOutput["findings"][number], sources: AgentSource[]) {
+  const causal = /\b(caused|led to|resulted in|proved (?:effective|that)|was responsible for)\b/i;
+  if (!causal.test(finding.text)) return true;
+  return finding.sourceIds.some((id) => {
+    const source = sources.find((item) => item.id === id);
+    if (source?.kind !== "paper") return false;
+    const passages = finding.excerpts.filter((excerpt) => excerpt.sourceId === id).map((excerpt) => excerpt.quote).join(" ");
+    // A registry title or the publication type "Clinical Trial" does not establish a comparison.
+    const allocation = /\brandom(?:ly (?:assigned|allocated)|i[sz]ed (?:to|into|controlled|trial))\b/i;
+    const comparison = /\b(?:placebo|versus|compared (?:with|to)|control (?:group|arm)|standard (?:care|therapy|management)|usual care)\b/i;
+    const uncontrolled = /\b(?:single[- ]arm|without (?:an? |any )?control|non[- ]?randomi[sz]ed|not randomi[sz]ed)\b/i;
+    return allocation.test(passages) && comparison.test(passages) && !uncontrolled.test(passages);
+  });
+}
+
 /** Select already provenance-checked passages; do not ask a model to retype them. */
 export const PassageReviewSchema = z.object({
   items: z.array(z.object({

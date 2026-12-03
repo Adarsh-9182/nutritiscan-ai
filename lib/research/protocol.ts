@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { ResearchReply } from "./contracts";
 import { BriefSourceId } from "./brief";
 
+import type { StudyScope } from "./study-context";
+
 export const PROTOCOL_SECTIONS = [
   { id: "question", label: "Research question", group: "Question and rationale", help: "State the population, question and intended scope. Use public research information only." },
   { id: "rationale", label: "Rationale and evidence gap", group: "Question and rationale", help: "Explain the gap and reference the selected source IDs. A search result does not establish novelty." },
@@ -33,12 +35,16 @@ export function protocolGaps(protocol: StudyProtocol) {
 export function protocolSelectionChanged(protocol: StudyProtocol, selectedIds: string[]) {
   return protocol.sourceIds.length !== selectedIds.length || protocol.sourceIds.some((id) => !selectedIds.includes(id));
 }
-export function createStudyProtocol(question: string, sourceIds: string[], reply: ResearchReply): StudyProtocol {
+export function createStudyProtocol(question: string, sourceIds: string[], reply: ResearchReply, scope?: StudyScope): StudyProtocol {
   if (sourceIds.some((id) => !reply.sources.some((source) => source.id === id))) throw new Error("Choose sources from this research question.");
   const now = new Date().toISOString();
+  const initial: Partial<Record<ProtocolSectionId, string | undefined>> = {
+    question, population: [scope?.disease, scope?.population].filter(Boolean).join(" · "),
+    intervention: scope?.exposure, comparator: scope?.comparator, outcomes: scope?.outcome,
+  };
   return StudyProtocolSchema.parse({
     version: 1, id: crypto.randomUUID(), title: question.slice(0, 160), originQuestion: question,
-    sourceIds, fields: Object.fromEntries(PROTOCOL_SECTIONS.map((section) => [section.id, section.id === "question" ? question : ""])),
+    sourceIds, fields: Object.fromEntries(PROTOCOL_SECTIONS.map((section) => [section.id, initial[section.id] ?? ""])),
     createdAt: now, updatedAt: now, reviewedAt: null,
   });
 }

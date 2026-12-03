@@ -48,6 +48,26 @@ describe("chat-first Research Workspace", () => {
     view.unmount(); render(<ResearchWorkspace />);
     expect(await screen.findByText("Synthetic replication project")).toBeInTheDocument();
   });
+  it("keeps the scope for each run, restores the active study, and clears it for an independent project", async () => {
+    const view = render(<ResearchWorkspace />);
+    await screen.findByLabelText("Research message");
+    fireEvent.click(screen.getByText("Study context", { selector: "summary" }));
+    const disease = screen.getByLabelText("Disease or subtype");
+    fireEvent.change(disease, { target: { value: "Stage II colon cancer" } });
+    await ask("Which papers address recurrence?");
+    fireEvent.change(disease, { target: { value: "Stage III colon cancer" } });
+    await ask("What about follow-up?");
+    const saved = readResearch().threads[0];
+    expect(saved.turns.map((turn) => turn.request.studyScope?.disease)).toEqual(["Stage II colon cancer", "Stage III colon cancer"]);
+    expect(saved.studyScope?.disease).toBe("Stage III colon cancer");
+    view.unmount();
+    render(<ResearchWorkspace />);
+    await screen.findByLabelText("Research message");
+    expect(screen.getByLabelText("Disease or subtype")).toHaveValue("Stage III colon cancer");
+    fireEvent.click(screen.getByRole("button", { name: "New research conversation" }));
+    expect(screen.getByLabelText("Disease or subtype")).toHaveValue("");
+  });
+
   it("saves manual source decisions and notes, filters them, and restores them without changing the draft", async () => {
     const view = render(<ResearchWorkspace />); await ask();
     fireEvent.click(screen.getByText("Review sources"));
@@ -80,16 +100,17 @@ describe("chat-first Research Workspace", () => {
     expect(turns[0].sourceReviews?.[0].decision).toBe("include");
     expect(turns[1].sourceReviews).toBeUndefined();
   });
-  it("clears source decisions on a fresh retry even when source IDs are reused", async () => {
+  it("keeps the previous source review and starts a separate search when source IDs recur", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST" ? streamReply({ ...reply, answer: null, model: null, status: "sources-only" }) : Response.json({ configured: true })));
     render(<ResearchWorkspace />); await screen.findByLabelText("Research message");
     fireEvent.change(screen.getByLabelText("Research message"), { target: { value: question } });
     fireEvent.click(screen.getByRole("button", { name: "Send research message" }));
     fireEvent.click(await screen.findByText("Review sources"));
     fireEvent.click(screen.getByRole("button", { name: "Needs review" }));
-    fireEvent.click(screen.getByRole("button", { name: "Retry research" }));
-    expect(await screen.findByText("Review sources")).toBeInTheDocument();
-    expect(readResearch().threads[0].turns[0].sourceReviews).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Repeat search, keep review" }));
+    await waitFor(() => expect(readResearch().threads[0].turns[1]?.phase).toBe("done"));
+    expect(readResearch().threads[0].turns[0].sourceReviews?.[0].decision).toBe("needs-review");
+    expect(readResearch().threads[0].turns[1].sourceReviews).toBeUndefined();
   });
   it("renders the health-chat style entry and sends a source-grounded research turn", async () => {
     render(<ResearchWorkspace />);

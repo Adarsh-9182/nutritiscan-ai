@@ -18,6 +18,10 @@ describe("research provenance", () => {
     expect(validateScientistDraft({ ...draft, findings: [{ ...draft.findings[0], excerpts: [{ sourceId: source.id, quote: "The intervention reversed human aging completely." }] }] }, [source])).toBeNull();
     expect(validateScientistDraft(draft, [{ ...source, metadata: { hasAbstract: false } }])).toBeNull();
   });
+  it("withholds a before-and-after causal conclusion even when the reported change is quoted exactly", () => {
+    const output = { ...draft, findings: [{ ...draft.findings[0], text: "Treatment led to an improvement in this cohort." }] };
+    expect(validateScientistDraft(output, [source])).toBeNull();
+  });
   it("requires an excerpt for every cited source", () => {
     const other = { ...source, id: "pubmed:456" };
     expect(validateScientistDraft({ ...draft, findings: [{ ...draft.findings[0], sourceIds: [source.id, other.id] }] }, [source, other])).toBeNull();
@@ -81,7 +85,9 @@ describe("research orchestration", () => {
     vi.mocked(generateText).mockRejectedValueOnce(new Error("quota"));
     vi.mocked(generateText).mockResolvedValueOnce({ output: draft } as never);
     vi.mocked(generateText).mockResolvedValueOnce({ output: { items: [{ index: 0, verdict: "supported", reason: "The passage supports the association statement.", evidenceIndexes: [0] }] } } as never);
-    const result = await draftScience(request, [source], signal(), vi.fn());
+    const studyScope = { disease: "Stage II colon cancer", outcome: "Recurrence-free survival" };
+    const result = await draftScience({ ...request, studyScope }, [source], signal(), vi.fn());
+    expect(JSON.parse(vi.mocked(generateText).mock.calls[2][0].prompt as string).studyScope).toEqual(studyScope);
     expect(result?.model).toBe(RESEARCH_MODELS[1]);
     expect(result?.answer.findings).toHaveLength(1);
     expect(generateText).toHaveBeenCalledTimes(3);

@@ -4,6 +4,8 @@ import { SourceReviewsSchema, sourceReviewText, type SourceReview } from "./sour
 import { EvidenceBriefSchema } from "./brief";
 import { StudyProtocolSchema, protocolText, type StudyProtocol } from "./protocol";
 
+import { PublicRecordId, StudyScope, studyScopeText } from "./study-context";
+
 export const ResearchTurnSchema = z.object({
   id: z.string().max(80), request: ResearchChatRequest.omit({ history: true }),
   phase: z.enum(["working", "done", "stopped", "failed"]),
@@ -19,7 +21,7 @@ export const ResearchTurnSchema = z.object({
   }
   if (new Set(turn.briefs?.map((b) => b.id)).size !== (turn.briefs?.length ?? 0)) context.addIssue({ code: "custom", path: ["briefs"], message: "Brief versions must have distinct IDs." });
   for (const brief of turn.briefs ?? []) {
-    if (turn.phase !== "done" || brief.question !== turn.request.message || brief.selectedIds.some((id) => !turn.reply?.sources.some((s) => s.id === id))) context.addIssue({ code: "custom", path: ["briefs"], message: "Briefs must belong to this question and its retrieved sources." });
+    if (turn.phase !== "done" || brief.question !== turn.request.message || studyScopeText(brief.studyScope) !== studyScopeText(turn.request.studyScope) || brief.selectedIds.some((id) => !turn.reply?.sources.some((s) => s.id === id))) context.addIssue({ code: "custom", path: ["briefs"], message: "Briefs must belong to this question and its retrieved sources." });
   }
   if (turn.protocol && (turn.phase !== "done" || turn.protocol.originQuestion !== turn.request.message || turn.protocol.sourceIds.some((id) => !turn.reply?.sources.some((source) => source.id === id)))) {
     context.addIssue({ code: "custom", path: ["protocol"], message: "A study protocol must belong to this question and its retrieved sources." });
@@ -28,7 +30,7 @@ export const ResearchTurnSchema = z.object({
 export type ResearchTurn = z.infer<typeof ResearchTurnSchema>;
 export const ResearchThreadSchema = z.object({
   id: z.string().max(80), title: z.string().max(160), query: z.string().max(700),
-  updatedAt: z.number(), turns: z.array(ResearchTurnSchema).max(12),
+  studyScope: StudyScope.optional(), updatedAt: z.number(), turns: z.array(ResearchTurnSchema).max(12),
   importedAt: z.iso.datetime().optional(),
 }).strict();
 export type ResearchThread = z.infer<typeof ResearchThreadSchema>;
@@ -69,9 +71,50 @@ export function replyText(reply: ResearchReply): string {
   return lines.join("\n\n");
 }
 
+// Keep the opening question when the recent-turn window fills; prior model text is context only.
+export function researchHistory(turns: ResearchTurn[], request: ResearchTurn["request"]) {
+  const messages = turns.flatMap((turn) => [
+    { role: "user" as const, content: turn.request.message },
+    ...(turn.reply ? [{ role: "assistant" as const, content: replyText(turn.reply).slice(0, 1400) }] : []),
+  ]);
+  const history = messages.length <= 8 ? messages : [messages[0], ...messages.slice(-7)];
+  const encoder = new TextEncoder();
+  // The HTTP route limits bytes. Non-ASCII text and JSON escaping can exceed a character budget.
+  while (history.length && encoder.encode(JSON.stringify({ ...request, history })).length > 40_000) {
+    const oldestReply = history.findIndex((item) => item.role === "assistant");
+    history.splice(oldestReply >= 0 ? oldestReply : history.length > 2 ? 1 : history.length - 1, 1);
+  }
+  return history;
+}
+
+export function includedRecords(thread?: ResearchThread) {
+  const latest = new Map<string, { source: ResearchReply["sources"][number]; review: SourceReview }>();
+  for (const turn of thread?.turns ?? []) {
+    for (const review of turn.sourceReviews ?? []) {
+      const source = turn.reply?.sources.find((item) => item.id === review.sourceId);
+      const prior = latest.get(review.sourceId);
+      if (source && PublicRecordId.safeParse(source.id).success && (!prior || Date.parse(review.updatedAt) >= Date.parse(prior.review.updatedAt))) {
+        latest.set(source.id, { source, review });
+      }
+    }
+  }
+  return [...latest.values()].filter(({ review }) => review.decision === "include").map(({ source }) => source);
+}
+
 export function researchExport(request: ResearchTurn["request"], reply: ResearchReply, reviews: SourceReview[] = [], importedAt?: string, protocol?: StudyProtocol) {
   const included = reviews.filter((review) => review.decision === "include").map((review) => review.sourceId);
-  return `NutritiScan research draft${importedAt ? " — imported backup; sources and AI checks have not been revalidated" : ""}\n\nQuestion: ${request.message}\nMode: ${request.mode}\nSearch: ${request.searchMode === "manual" ? request.query : "Automatic, adapted to this question"}\n\n${replyText(reply)}\n\n${sourceReviewText(reply, reviews)}${protocol ? `\n\n${protocolText(protocol, reply, included, Boolean(importedAt))}` : ""}`;
+  const scope = studyScopeText(request.studyScope);
+  const selected = request.selectedRecordIds ?? [];
+  const missing = selected.filter((id) => !reply.sources.some((record) => record.id === id));
+  const header = [
+    `NutritiScan research draft${importedAt ? " — imported backup; sources and AI checks have not been revalidated" : ""}`,
+    `Question: ${request.message}`,
+    ...(scope ? [`Investigator study context\n${scope}`] : []),
+    ...(selected.length ? [`Requested earlier records: ${selected.join(", ")}\nUnavailable: ${missing.join(", ") || "none"}`] : []),
+    `Mode: ${request.mode}\nSearch: ${request.searchMode === "manual" ? request.query : "Automatic, adapted to this question"}`,
+  ];
+  return [...header, replyText(reply), sourceReviewText(reply, reviews),
+    ...(protocol ? [protocolText(protocol, reply, included, Boolean(importedAt))] : [])].join("\n\n");
 }
 
 /** Bounded NDJSON consumer: an interrupted stream never becomes a completed turn. */

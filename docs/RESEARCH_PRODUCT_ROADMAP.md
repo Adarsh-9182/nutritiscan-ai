@@ -1,6 +1,6 @@
 # NutritiScan: a research agent for human biology
 
-Updated 6 November 2026. This is the active product roadmap.
+The [disease research roadmap](DISEASE_RESEARCH_ROADMAP.md) covers the December 2026 web implementation, verification and medical-school pilot. The platform roadmap and its November release record follow.
 
 NutritiScan's ambition is to give a biology researcher the kind of working
 environment Cursor gives a developer: an agent that understands the project,
